@@ -3,16 +3,61 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lanterns of the Ninth Tide — a roguelike deckbuilder</title>
+<title>Lanterns of the Ninth Tide — a tide-and-chain roguelike deckbuilder</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #06222b; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: pointer; }
-  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #04121d;
+    height: 100%;
+    overflow: hidden;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: Georgia, 'Times New Roman', serif;
+  }
+  #stage {
+    position: relative;
+    width: min(100vw, calc(100vh * 16 / 9));
+    aspect-ratio: 16 / 9;
+    box-shadow: 0 0 90px rgba(0, 0, 0, 0.85);
+    background: #07202f;
+  }
+  canvas#game {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: pointer;
+    touch-action: none;
+    outline: none;
+  }
+  canvas#game:focus-visible {
+    outline: 3px solid #ffc95e;
+    outline-offset: -3px;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Lanterns of the Ninth Tide: a roguelike deckbuilder. Sail three reefs, play lantern cards against fog beasts, read their intents, and light the ninth tide."></canvas>
-<p id="status" role="status" aria-live="polite"></p>
+<div id="stage">
+  <canvas id="game" width="1280" height="720" tabindex="0"
+    aria-label="Lanterns of the Ninth Tide. Click a card, then click a target. Keys 1 to 9 play cards, Enter ends the turn, D shows the deck, H shows help."></canvas>
+  <p class="sr-only" id="howto">
+    A roguelike deckbuilder. Sail three reefs of branching rooms, fight fog
+    beasts whose intents are telegraphed, draft cards after every victory,
+    and mind the tide gauge: high tide strengthens attacks, low tide deepens
+    Block. Alternating card types builds your Lantern Chain.
+  </p>
+</div>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>
