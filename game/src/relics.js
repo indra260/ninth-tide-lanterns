@@ -1,50 +1,57 @@
-// Relics: small permanent rules the keeper carries between reefs.
-// Hooks are read by combat.js / run.js at fixed moments.
-export const RELICS = {
-  brass_key: { name: "Brass Post Key", glyph: "⚷", text: "Start each combat with 8 Block.",
-    hook: { combatStartBlock: 8 } },
-  storm_lantern: { name: "Storm Lantern", glyph: "✦", text: "Gain 1 Energy on the first turn of combat.",
-    hook: { firstTurnEnergy: 1 } },
-  tide_table: { name: "Tide Table", glyph: "≋", text: "Draw 1 extra card on the first turn of combat.",
-    hook: { firstTurnDraw: 1 } },
-  kettle_charm: { name: "Kettle Charm", glyph: "♨", text: "Heal 6 HP after every victory.",
-    hook: { healAfterCombat: 6 } },
-  gull_feather: { name: "Gull Feather", glyph: "❧", text: "Start each combat with 1 Strength.",
-    hook: { combatStartStr: 1 } },
-  harbour_token: { name: "Harbour Token", glyph: "◉", text: "Gain 25% more gold from battles.",
-    hook: { goldBonus: 0.25 } },
-  iron_lung: { name: "Iron Lung", glyph: "◎", text: "+10 Max HP. Heal 10 now.",
-    hook: { maxHp: 10 } },
-  salt_pouch: { name: "Salt Pouch", glyph: "✧", text: "Enemies start combat with 1 Vulnerable.",
-    hook: { startVuln: 1 } },
-  fog_bell: { name: "Pocket Fog Bell", glyph: "♪", text: "Every 3rd card you play each turn draws a card.",
-    hook: { everyThirdDraw: true } },
-  anchor_charm: { name: "Anchor Charm", glyph: "⚓", text: "Block is not removed at the start of your turn (up to 12 kept).",
-    hook: { keepBlock: 12 } },
-  ember_wick: { name: "Ember Wick", glyph: "♜", text: "Attacks deal 1 more damage.",
-    hook: { attackBonus: 1 } },
-  post_satchel: { name: "Post Satchel", glyph: "✉", text: "Card rewards offer 4 choices instead of 3.",
-    hook: { extraReward: 1 } },
-  moonlit_ledger: { name: "Moonlit Ledger", glyph: "☾", text: "Gain 15% more gold from battles.",
-    hook: { goldBonus: 0.15 } },
-  second_wick: { name: "Second Wick", glyph: "♨", text: "Heal 4 HP after every victory.",
-    hook: { healAfterCombat: 4 } },
-  breakwater_charm: { name: "Breakwater Charm", glyph: "≋", text: "Keep up to 8 Block between turns.",
-    hook: { keepBlock: 8 } },
-};
+// relics.js — 18 harbour relics. Each one bends a rule the player can feel
+// on the very next turn: Block that keeps, chains that pay, tides that obey.
 
-export function rollRelic(rng, owned) {
-  const pool = Object.keys(RELICS).filter((id) => !owned.includes(id));
-  if (!pool.length) return null;
-  return rng.pick(pool);
+const R = (id, name, glyph, text, price) => ({ id, name, glyph, text, price });
+
+export const RELICS = [
+  R('salt-pouch', 'Salt Pouch', 'pouch',
+    'Enemies start combat with 1 Vulnerable.', 155),
+  R('second-wick', 'Second Wick', 'flame',
+    'Heal 4 HP after every victory.', 150),
+  R('brass-compass', 'Brass Compass', 'compass',
+    'Draw 1 extra card on turn 1 of each combat.', 140),
+  R('kept-block', 'Mooring Stone', 'anchor',
+    'Your Block does not expire at end of turn.', 190),
+  R('chain-lantern', 'Chain Lantern', 'chain',
+    'Every 3rd card each turn deals 4 damage to ALL enemies.', 175),
+  R('tide-bell', 'Tide Bell', 'bell',
+    'The Tide gauge starts each combat at High Tide.', 145),
+  R('oil-reserve', 'Oil Reserve', 'drop',
+    'Gain 1 extra Energy on turn 1 of each combat.', 160),
+  R('gull-feather', 'Gull Feather', 'feather',
+    'The first Attack each combat costs 0.', 165),
+  R('iron-keel', 'Iron Keel', 'keel',
+    'Gain 6 Block at the start of each combat.', 130),
+  R('fog-lens', 'Fog Lens', 'glass',
+    'Weak and Vulnerable you apply last 1 turn longer.', 150),
+  R('harbour-ledger', 'Harbour Ledger', 'book',
+    'Gain 12 extra gold after every victory.', 135),
+  R('storm-anchor', 'Storm Anchor', 'anchor',
+    'At Low Tide, your Block cards gain 3 more Block.', 155),
+  R('sun-lantern', 'Sun Lantern', 'sun',
+    'At High Tide, your attacks deal 1 more damage.', 155),
+  R('deep-pockets', 'Deep Pockets', 'pouch',
+    'Card removal at shops is free.', 120),
+  R('ember-heart', 'Ember Heart', 'star',
+    'When you would die, survive at 1 HP (once per run).', 220),
+  R('ninth-key', 'The Ninth Key', 'key',
+    'Bosses start with 3 Brine. Elites drop 2 relics to choose from.', 200),
+  R('wet-map', 'Waterproof Map', 'chart',
+    'Rest sites also let you upgrade a card for free.', 145),
+  R('keepers-bell', "Keeper's Bell", 'bell',
+    'Your Lantern Chain also grows when you repeat a card type.', 185),
+];
+
+export const RELIC_BY_ID = Object.fromEntries(RELICS.map((r) => [r.id, r]));
+
+export function hasRelic(run, id) {
+  return run.relics.includes(id);
 }
 
-export function relicHook(run, key, fallback = 0) {
-  let total = fallback;
-  for (const id of run.relics) {
-    const v = RELICS[id].hook[key];
-    if (typeof v === "number") total += v;
-    else if (v === true) total = true;
-  }
-  return total;
+export function unownedRelics(run) {
+  return RELICS.filter((r) => !run.relics.includes(r.id));
+}
+
+export function draftRelics(rng, run, count) {
+  return rng.sample(unownedRelics(run), count).map((r) => r.id);
 }

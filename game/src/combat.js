@@ -1,251 +1,444 @@
-// Turn-based card combat. Pure rules: rendering and sound subscribe to the
-// event list each action returns, so the same code drives play, screenshot
-// scenes and the headless playtest.
-import { CARDS, defOf, fxOf, makeCard } from "./cards.js";
-import { rollEncounter, spawnEnemy, rollIntent } from "./enemies.js";
-import { relicHook } from "./relics.js";
-import { clamp, PLAYER } from "./config.js";
+// combat.js — the turn rules, kept apart from drawing so the screenshot
+// scenes and the playtest harness play the exact game a human plays.
+// Tide: the gauge swings one step each turn; cards push it. High tide
+// strengthens attacks, low tide deepens Block. Lantern Chain: alternating
+// card types grows the chain; attacks cash it in for bonus damage.
 
-export function startCombat(run, rng, kind) {
-  const ids = rollEncounter(rng, run.act, kind);
-  const enemies = ids.map((id) => spawnEnemy(rng, id, run.act));
-  const startVuln = relicHook(run, "startVuln");
-  for (const e of enemies) { e.vuln += startVuln; rollIntent(rng, e); }
-  const c = {
-    kind, enemies,
-    drawPile: rng.shuffle(run.deck),
-    hand: [], discard: [], exhaustPile: [],
-    energy: PLAYER.energy, maxEnergy: PLAYER.energy,
-    block: relicHook(run, "combatStartBlock"),
-    str: relicHook(run, "combatStartStr"),
-    vuln: 0, weak: 0,
-    powers: { blockPerTurn: 0, drawPerTurn: 0, thorns: 0, tideDmg: 0, strPerTurn: 0 },
-    tide: 0, turn: 1, cardsPlayed: 0, totalPlayed: 0,
-    over: false, won: false, log: [],
+import { TIDE_MIN, TIDE_MAX, HIGH_TIDE_AT, LOW_TIDE_AT, REEFS } from './config.js';
+import { cardDef, cardFx, makeCard } from './cards.js';
+import { ENEMY_BY_ID, encounterFor, intentDamage } from './enemies.js';
+import { hasRelic } from './relics.js';
+import { say, logLine, heal } from './run.js';
+
+export function startCombat(run, kind) {
+  const rng = run.rng;
+  const reef = REEFS[run.reef];
+  const ids = kind === 'boss' ? [reef.boss] : encounterFor(rng, run.reef, kind);
+  const enemies = ids.map((id, i) => {
+    const def = ENEMY_BY_ID[id];
+    const hp = Math.round(def.hp * reef.hpScale * rng.int(92, 108) / 100);
+    return {
+      id, def, name: def.name, hp, maxHp: hp, block: 0,
+      vuln: 0, weak: 0, brine: 0, strength: 0,
+      intentIndex: rng.int(0, def.pattern.length - 1),
+      intent: null, slot: i, flash: 0, lunge: 0, dead: false,
+    };
+  });
+  for (const enemy of enemies) enemy.intent = currentIntent(run, enemy);
+
+  const combat = {
+    kind,
+    enemies,
+    turn: 0,
+    energy: 3,
+    maxEnergy: 3,
+    block: hasRelic(run, 'iron-keel') ? 6 : 0,
+    strength: run.pendingStrength || 0,
+    strengthTurn: 0,
+    vuln: 0,
+    weak: 0,
+    tide: hasRelic(run, 'tide-bell') ? 2 : 0,
+    tideDir: 1,
+    chain: 0,
+    lastType: null,
+    cardsThisTurn: 0,
+    firstAttackFree: hasRelic(run, 'gull-feather'),
+    powers: { thorns: 0, drawEach: 0, blockEach: 0, tidePower: 0, energyEach: 0, chainKeep: false, brineBlood: 0 },
+    drawPile: rng.shuffle(run.deck.map((c) => ({ ...c }))),
+    hand: [],
+    discardPile: [],
+    exhaustPile: [],
+    over: false,
+    won: false,
   };
-  const events = [];
-  c.energy += relicHook(run, "firstTurnEnergy");
-  drawCards(c, rng, PLAYER.draw + relicHook(run, "firstTurnDraw"), events);
-  return { combat: c, events };
+  run.pendingStrength = 0;
+  if (hasRelic(run, 'salt-pouch')) for (const e of enemies) e.vuln += 1;
+  if (hasRelic(run, 'ninth-key') && kind === 'boss') for (const e of enemies) e.brine += 3;
+  run.combat = combat;
+  run.screen = 'combat';
+  run.selectedCard = -1;
+  beginPlayerTurn(run, true);
+  return combat;
 }
 
-export function drawCards(c, rng, n, events) {
+export function currentIntent(run, enemy) {
+  const base = enemy.def.pattern[enemy.intentIndex % enemy.def.pattern.length];
+  const intent = { ...base };
+  if (intent.k === 'atk') intent.d += REEFS[run.reef].dmgScale;
+  return intent;
+}
+
+export function aliveEnemies(combat) {
+  return combat.enemies.filter((e) => !e.dead && e.hp > 0);
+}
+
+export function incomingDamage(run) {
+  const combat = run.combat;
+  if (!combat) return 0;
+  return aliveEnemies(combat).reduce(
+    (sum, e) => sum + intentDamage(e.intent, e, combat.vuln > 0), 0);
+}
+
+function drawCards(run, n) {
+  const combat = run.combat;
   for (let i = 0; i < n; i++) {
-    if (c.hand.length >= 10) return;
-    if (!c.drawPile.length) {
-      if (!c.discard.length) return;
-      c.drawPile = rng.shuffle(c.discard);
-      c.discard = [];
-      events.push({ type: "reshuffle" });
+    if (combat.hand.length >= 10) return;
+    if (!combat.drawPile.length) {
+      if (!combat.discardPile.length) return;
+      combat.drawPile = run.rng.shuffle(combat.discardPile);
+      combat.discardPile = [];
+      logLine(run, 'The discard pile reshuffles into the deck.');
     }
-    c.hand.push(c.drawPile.pop());
-    events.push({ type: "draw" });
+    combat.hand.push(combat.drawPile.pop());
   }
 }
 
-export function tideState(c) {
-  if (c.tide >= 2) return "high";
-  if (c.tide <= -2) return "low";
-  return "slack";
-}
-
-// Damage one card hit would deal right now — also used for hover previews.
-export function previewDamage(c, run, card, enemy) {
-  const fx = fxOf(card);
-  let dmg = (fx.dmg || 0) + c.str + relicHook(run, "attackBonus");
-  if (tideState(c) === "high") dmg += 2;
-  if (tideState(c) !== "slack") dmg += c.powers.tideDmg;
-  if (c.weak > 0) dmg = Math.floor(dmg * 0.75);
-  if (enemy && enemy.vuln > 0) dmg = Math.floor(dmg * 1.5);
-  return Math.max(0, dmg);
-}
-
-function damageEnemy(c, run, enemy, amount, events, pierce = false) {
-  if (enemy.dead) return;
-  let left = amount;
-  let blocked = 0;
-  if (!pierce && enemy.block > 0) {
-    blocked = Math.min(enemy.block, left);
-    enemy.block -= blocked;
-    left -= blocked;
+export function beginPlayerTurn(run, first) {
+  const combat = run.combat;
+  combat.turn++;
+  run.stats.turns++;
+  if (!first) {
+    // The tide swings on its own; cards only push it further.
+    combat.tide += combat.tideDir;
+    if (combat.tide >= TIDE_MAX) { combat.tide = TIDE_MAX; combat.tideDir = -1; }
+    if (combat.tide <= TIDE_MIN) { combat.tide = TIDE_MIN; combat.tideDir = 1; }
+    if (!hasRelic(run, 'kept-block')) combat.block = 0;
+    combat.chain = 0;
+    combat.lastType = null;
+    combat.cardsThisTurn = 0;
+    combat.strengthTurn = 0;
+    if (combat.vuln > 0) combat.vuln--;
+    if (combat.weak > 0) combat.weak--;
   }
-  enemy.hp -= left;
+  combat.maxEnergy = 3 + combat.powers.energyEach;
+  combat.energy = combat.maxEnergy
+    + (first && hasRelic(run, 'oil-reserve') ? 1 : 0);
+  if (combat.powers.blockEach) combat.block += combat.powers.blockEach;
+  let draw = 5 + combat.powers.drawEach;
+  if (first && hasRelic(run, 'brass-compass')) draw += 1;
+  drawCards(run, draw);
+  run.selectedCard = -1;
+}
+
+export function attackBonus(run) {
+  const combat = run.combat;
+  let bonus = combat.strength + combat.strengthTurn;
+  if (combat.tide >= HIGH_TIDE_AT) {
+    bonus += 2;
+    if (hasRelic(run, 'sun-lantern')) bonus += 1;
+    bonus += combat.powers.tidePower;
+  }
+  if (combat.tide <= LOW_TIDE_AT) bonus += combat.powers.tidePower;
+  if (combat.weak > 0) bonus = Math.floor(bonus * 0.75);
+  return bonus;
+}
+
+export function previewDamage(run, card, enemy) {
+  const fx = cardFx(card);
+  if (!fx.dmg) return 0;
+  let per = fx.dmg + attackBonus(run);
+  if (fx.chainBonus && run.combat.chain >= 3) per += fx.chainBonus;
+  if (fx.perChain) per += fx.perChain * run.combat.chain;
+  if (fx.lowBonus && run.combat.tide <= LOW_TIDE_AT) per += fx.lowBonus;
+  if (enemy && enemy.vuln > 0) per = Math.floor(per * 1.5);
+  const hits = fx.hitsPerChain ? Math.max(2, run.combat.chain) : (fx.hits || 1);
+  return Math.max(0, per) * hits;
+}
+
+export function cardCost(run, card) {
+  const def = cardDef(card);
+  if (def.type === 'attack' && run.combat && run.combat.firstAttackFree) return 0;
+  return def.cost;
+}
+
+export function canPlay(run, card) {
+  const fx = cardFx(card);
+  if (fx.unplayable) return false;
+  return run.combat.energy >= cardCost(run, card);
+}
+
+export function needsTarget(card) {
+  const def = cardDef(card);
+  const fx = cardFx(card);
+  if (fx.aoe) return false;
+  return def.type === 'attack' || fx.weak || fx.vuln || fx.brine;
+}
+
+function floater(run, x, y, text, color, big) {
+  run.floaters.push({ x, y, text, color, big: !!big, born: run.time, life: 1.15 });
+}
+
+export function enemyAnchor(combat, enemy) {
+  const alive = combat.enemies;
+  const n = alive.length;
+  const spacing = n === 1 ? 0 : n === 2 ? 300 : 235;
+  const startX = n === 1 ? 905 : n === 2 ? 760 : 640;
+  return { x: startX + enemy.slot * spacing, y: 384 };
+}
+
+export function keeperAnchor() {
+  return { x: 238, y: 384 };
+}
+
+function damageEnemy(run, enemy, amount, source) {
+  const combat = run.combat;
+  let remaining = amount;
+  if (enemy.block > 0) {
+    const absorbed = Math.min(enemy.block, remaining);
+    enemy.block -= absorbed;
+    remaining -= absorbed;
+  }
+  enemy.hp -= remaining;
   enemy.flash = 1;
-  enemy.shake = Math.min(1, 0.3 + left / 18);
-  events.push({ type: "dmg", target: enemy, amount: left, blocked });
+  run.stats.damageDealt += remaining;
+  const at = enemyAnchor(combat, enemy);
+  floater(run, at.x + run.rng.int(-24, 24), at.y - 168, `-${amount}`,
+    remaining > 0 ? '#ffd9d2' : '#9fd8d2', amount >= 14);
+  burst(run, at.x, at.y - 90, '#ffc95e', amount >= 14 ? 22 : 12);
   if (enemy.hp <= 0 && !enemy.dead) {
     enemy.dead = true;
-    enemy.deathT = 0;
-    events.push({ type: "death", target: enemy });
-    run.stats.kills++;
+    enemy.hp = 0;
+    burst(run, at.x, at.y - 80, enemy.def.body, 34);
+    logLine(run, `${enemy.name} dissolves into fog.`);
+    say(run, `${enemy.name} felled!`, 1.6);
   }
-  checkEnd(c, run, events);
+  return remaining;
 }
 
-function damagePlayer(c, run, amount, events) {
-  let left = amount;
-  let blocked = 0;
-  if (c.block > 0) {
-    blocked = Math.min(c.block, left);
-    c.block -= blocked;
-    left -= blocked;
+export function burst(run, x, y, color, count) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 40 + Math.random() * 190;
+    run.particles.push({
+      x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - 60,
+      life: 0.45 + Math.random() * 0.5, born: run.time, color,
+      size: 2 + Math.random() * 4,
+    });
   }
-  run.hp -= left;
-  events.push({ type: "dmg", target: "player", amount: left, blocked });
-  if (run.hp <= 0) {
-    run.hp = 0;
-    c.over = true;
-    c.won = false;
-    events.push({ type: "defeat" });
+  if (run.particles.length > 420) run.particles.splice(0, run.particles.length - 420);
+}
+
+function damagePlayer(run, amount, attacker) {
+  const combat = run.combat;
+  let remaining = amount;
+  if (combat.block > 0) {
+    const absorbed = Math.min(combat.block, remaining);
+    combat.block -= absorbed;
+    remaining -= absorbed;
+  }
+  if (remaining > 0) {
+    run.hp -= remaining;
+    run.stats.damageTaken += remaining;
+    run.shake = Math.min(1, 0.35 + remaining / 22);
+    run.flash = 0.55;
+    const at = keeperAnchor();
+    floater(run, at.x, at.y - 190, `-${remaining}`, '#ef6a5a', remaining >= 12);
+    burst(run, at.x, at.y - 90, '#ef6a5a', 16);
+    if (combat.powers.brineBlood) {
+      for (const e of aliveEnemies(combat)) e.brine += combat.powers.brineBlood;
+    }
+    if (run.hp <= 0 && hasRelic(run, 'ember-heart') && !run.emberUsed) {
+      run.emberUsed = true;
+      run.hp = 1;
+      say(run, 'The Ember Heart flares — you stand at 1 HP!', 3);
+    }
+  } else if (amount > 0) {
+    const at = keeperAnchor();
+    floater(run, at.x, at.y - 190, 'BLOCKED', '#9fd8d2', false);
+  }
+  if (attacker && combat.powers.thorns && !attacker.dead) {
+    damageEnemy(run, attacker, combat.powers.thorns, 'thorns');
   }
 }
 
-function checkEnd(c, run, events) {
-  if (!c.over && c.enemies.every((e) => e.dead)) {
-    c.over = true;
-    c.won = true;
-    events.push({ type: "victory" });
+function applyStatuses(run, enemy, fx) {
+  const extra = hasRelic(run, 'fog-lens') ? 1 : 0;
+  if (fx.vuln) enemy.vuln += fx.vuln + extra;
+  if (fx.weak) enemy.weak += fx.weak + extra;
+  if (fx.brine) {
+    enemy.brine += fx.brine;
+    const at = enemyAnchor(run.combat, enemy);
+    floater(run, at.x, at.y - 205, `Brine +${fx.brine}`, '#7ee8a2', false);
   }
 }
 
-export function canPlay(c, card) {
-  const def = defOf(card);
-  return !c.over && def.cost >= 0 && def.cost <= c.energy;
-}
+export function playCard(run, handIndex, targetEnemy) {
+  const combat = run.combat;
+  const card = combat.hand[handIndex];
+  if (!card || combat.over || !canPlay(run, card)) return false;
+  const def = cardDef(card);
+  const fx = cardFx(card);
+  const alive = aliveEnemies(combat);
+  const target = targetEnemy && !targetEnemy.dead ? targetEnemy : alive[0];
+  if (needsTarget(card) && !target) return false;
 
-export function playCard(c, run, rng, handIndex, targetIndex) {
-  const events = [];
-  const card = c.hand[handIndex];
-  if (!card || !canPlay(c, card)) return { ok: false, events };
-  const def = defOf(card);
-  const fx = fxOf(card);
-  c.energy -= def.cost;
-  c.hand.splice(handIndex, 1);
-  c.cardsPlayed++;
-  c.totalPlayed++;
+  combat.energy -= cardCost(run, card);
+  if (def.type === 'attack') combat.firstAttackFree = false;
+  combat.hand.splice(handIndex, 1);
+  combat.cardsThisTurn++;
   run.stats.cardsPlayed++;
-  events.push({ type: "play", card });
+  run.selectedCard = -1;
 
-  const alive = c.enemies.filter((e) => !e.dead);
-  let targets = [];
-  if (def.target === "enemy") {
-    const t = c.enemies[targetIndex];
-    targets = t && !t.dead ? [t] : alive.slice(0, 1);
-  } else if (def.target === "all" || fx.all) {
-    targets = alive;
+  // Lantern Chain: alternating types grow it, repeating breaks it.
+  const chainBefore = combat.chain;
+  if (combat.lastType === null) combat.chain = 1;
+  else if (def.type !== combat.lastType) combat.chain++;
+  else if (hasRelic(run, 'keepers-bell')) combat.chain++;
+  else if (!combat.powers.chainKeep) combat.chain = 1;
+  combat.lastType = def.type;
+  run.stats.bestChain = Math.max(run.stats.bestChain, combat.chain);
+  if (hasRelic(run, 'chain-lantern') && combat.cardsThisTurn % 3 === 0) {
+    for (const e of aliveEnemies(combat)) damageEnemy(run, e, 4, 'chain-lantern');
   }
 
+  const targets = fx.aoe ? aliveEnemies(combat) : (target ? [target] : []);
+  let killedAny = false;
   if (fx.dmg) {
-    const hits = fx.hits || 1;
-    for (let h = 0; h < hits; h++) {
-      for (const t of targets) {
-        if (!t.dead) damageEnemy(c, run, t, previewDamage(c, run, card, t), events);
+    const hits = fx.hitsPerChain ? Math.max(2, chainBefore) : (fx.hits || 1);
+    for (const enemy of targets) {
+      for (let h = 0; h < hits; h++) {
+        if (enemy.dead) break;
+        let per = fx.dmg + attackBonus(run);
+        if (fx.chainBonus && chainBefore >= 3) per += fx.chainBonus;
+        if (fx.perChain) per += fx.perChain * chainBefore;
+        if (fx.lowBonus && combat.tide <= LOW_TIDE_AT) per += fx.lowBonus;
+        if (enemy.vuln > 0) per = Math.floor(per * 1.5);
+        damageEnemy(run, enemy, Math.max(0, per), def.id);
       }
+      if (enemy.dead) killedAny = true;
     }
   }
-  for (const t of targets) {
-    if (t.dead) continue;
-    if (fx.vuln) { t.vuln += fx.vuln; events.push({ type: "status", target: t, label: "Vulnerable +" + fx.vuln }); }
-    if (fx.weak) { t.weak += fx.weak; events.push({ type: "status", target: t, label: "Weak +" + fx.weak }); }
-    if (fx.brine) { t.brine += fx.brine; events.push({ type: "status", target: t, label: "Brine +" + fx.brine }); }
+  for (const enemy of targets) if (!enemy.dead) applyStatuses(run, enemy, fx);
+  if (fx.aoeVuln) {
+    for (const e of aliveEnemies(combat)) if (e !== target) applyStatuses(run, e, { vuln: fx.vuln });
   }
   if (fx.block) {
-    let amt = fx.block + (tideState(c) === "low" ? 3 : 0);
-    c.block += amt;
-    events.push({ type: "block", target: "player", amount: amt });
+    let block = fx.block;
+    if (combat.tide <= LOW_TIDE_AT) {
+      block += 3;
+      if (hasRelic(run, 'storm-anchor')) block += 3;
+    }
+    if (fx.lowBlock && combat.tide <= LOW_TIDE_AT) block += fx.lowBlock;
+    combat.block += block;
+    const at = keeperAnchor();
+    floater(run, at.x + 70, at.y - 150, `Block +${block}`, '#9fd8ff', false);
   }
-  if (fx.str) { c.str += fx.str; events.push({ type: "status", target: "player", label: "Strength +" + fx.str }); }
+  if (fx.draw) drawCards(run, fx.draw);
+  if (fx.energy) combat.energy += fx.energy;
+  if (fx.energyOnKill && killedAny) combat.energy += fx.energyOnKill;
   if (fx.heal) {
-    const healed = Math.min(run.maxHp - run.hp, fx.heal);
-    run.hp += healed;
-    events.push({ type: "heal", target: "player", amount: healed });
+    const healed = heal(run, fx.heal);
+    const at = keeperAnchor();
+    floater(run, at.x, at.y - 215, `+${healed} HP`, '#7ee8a2', false);
   }
-  if (fx.energy) c.energy += fx.energy;
+  if (fx.strTurn) combat.strengthTurn += fx.strTurn;
+  if (fx.selfDmg) damagePlayer(run, fx.selfDmg, null);
   if (fx.tide) {
-    c.tide = clamp(c.tide + fx.tide, -3, 3);
-    events.push({ type: "tide", tide: c.tide });
+    combat.tide = Math.max(TIDE_MIN, Math.min(TIDE_MAX, combat.tide + fx.tide));
+  }
+  if (fx.tideSet !== undefined) combat.tide = fx.tideSet;
+  if (fx.tideToSlack) {
+    const step = Math.min(fx.tideToSlack, Math.abs(combat.tide));
+    combat.tide -= Math.sign(combat.tide) * step;
+  }
+  if (fx.discardRandom && combat.hand.length) {
+    const idx = run.rng.int(0, combat.hand.length - 1);
+    combat.discardPile.push(combat.hand.splice(idx, 1)[0]);
   }
   if (fx.power) {
-    c.powers[fx.power.kind] += fx.power.amt;
-    events.push({ type: "power", card });
-  }
-  if (fx.draw) drawCards(c, rng, fx.draw, events);
-  if (relicHook(run, "everyThirdDraw") && c.cardsPlayed % 3 === 0) {
-    drawCards(c, rng, 1, events);
+    if (fx.power === 'strength') combat.strength += fx.amount;
+    else if (fx.power === 'chainKeep') combat.powers.chainKeep = true;
+    else combat.powers[fx.power] += fx.amount;
+    say(run, `${def.name} — the lantern burns steadier.`, 2);
   }
 
-  if (def.type === "power" || fx.exhaust) c.exhaustPile.push(card);
-  else c.discard.push(card);
-  checkEnd(c, run, events);
-  return { ok: true, events };
+  if (fx.exhaust || def.type === 'power') combat.exhaustPile.push(card);
+  else combat.discardPile.push(card);
+
+  checkCombatEnd(run);
+  return true;
 }
 
-export function endTurn(c, run, rng) {
-  const events = [];
-  if (c.over) return events;
-  // Hand goes to discard; statuses tick down at the end of your turn.
-  c.discard.push(...c.hand);
-  c.hand = [];
-  if (c.vuln > 0) c.vuln--;
-  if (c.weak > 0) c.weak--;
+export function checkCombatEnd(run) {
+  const combat = run.combat;
+  if (!combat || combat.over) return;
+  if (run.hp <= 0) {
+    combat.over = true;
+    combat.won = false;
+    run.screen = 'defeat';
+    return;
+  }
+  if (!aliveEnemies(combat).length) {
+    combat.over = true;
+    combat.won = true;
+  }
+}
 
-  for (const enemy of c.enemies) {
-    if (enemy.dead || c.over) continue;
-    enemy.block = 0;
+export function endTurn(run) {
+  const combat = run.combat;
+  if (!combat || combat.over) return;
+  // Curses bite, then the hand goes to discard.
+  for (const card of combat.hand) {
+    const fx = cardFx(card);
+    if (fx.endDmg) damagePlayer(run, fx.endDmg, null);
+  }
+  combat.discardPile.push(...combat.hand);
+  combat.hand = [];
+  run.selectedCard = -1;
+  if (run.hp <= 0) { checkCombatEnd(run); return; }
+
+  for (const enemy of aliveEnemies(combat)) {
     if (enemy.brine > 0) {
-      damageEnemy(c, run, enemy, enemy.brine, events, true);
+      enemy.hp -= enemy.brine;
+      enemy.flash = 1;
+      const at = enemyAnchor(combat, enemy);
+      floater(run, at.x, at.y - 205, `Brine -${enemy.brine}`, '#7ee8a2', false);
       enemy.brine = Math.max(0, enemy.brine - 1);
-      if (enemy.dead || c.over) continue;
-    }
-    const move = enemy.intent;
-    events.push({ type: "enemyAct", target: enemy, move });
-    if (move.kind === "attack") {
-      const hits = move.hits || 1;
-      for (let h = 0; h < hits && !c.over; h++) {
-        let dmg = move.dmg + enemy.str;
-        if (enemy.weak > 0) dmg = Math.floor(dmg * 0.75);
-        if (c.vuln > 0) dmg = Math.floor(dmg * 1.5);
-        damagePlayer(c, run, dmg, events);
-        if (c.powers.thorns > 0 && !enemy.dead) {
-          damageEnemy(c, run, enemy, c.powers.thorns, events, true);
-        }
+      if (enemy.hp <= 0) {
+        enemy.dead = true;
+        enemy.hp = 0;
+        burst(run, at.x, at.y - 80, enemy.def.body, 30);
+        logLine(run, `${enemy.name} pickles away in brine.`);
+        continue;
       }
-    } else if (move.kind === "block") {
-      enemy.block += move.amt;
-      events.push({ type: "block", target: enemy, amount: move.amt });
-    } else if (move.kind === "buff") {
-      enemy.str += move.str;
-      events.push({ type: "status", target: enemy, label: "Strength +" + move.str });
-    } else if (move.kind === "debuff") {
-      if (move.weak) c.weak += move.weak;
-      if (move.vuln) c.vuln += move.vuln;
-      events.push({ type: "status", target: "player", label: "Afflicted" });
-    } else if (move.kind === "soggy") {
-      for (let i = 0; i < move.count; i++) c.discard.push(makeCard("waterlogged"));
-      events.push({ type: "soggy", target: enemy, count: move.count });
-    } else if (move.kind === "heal") {
-      enemy.hp = Math.min(enemy.maxHp, enemy.hp + move.amt);
-      events.push({ type: "heal", target: enemy, amount: move.amt });
+    }
+    enemy.block = 0;
+    const intent = enemy.intent;
+    enemy.lunge = 1;
+    switch (intent.k) {
+      case 'atk': {
+        for (let h = 0; h < (intent.hits || 1); h++) {
+          let per = intent.d + enemy.strength;
+          if (enemy.weak > 0) per = Math.floor(per * 0.75);
+          if (combat.vuln > 0) per = Math.floor(per * 1.5);
+          damagePlayer(run, Math.max(0, per), enemy);
+          if (run.hp <= 0) break;
+        }
+        break;
+      }
+      case 'drain': {
+        const before = run.hp;
+        damagePlayer(run, intent.n + enemy.strength, enemy);
+        enemy.hp = Math.min(enemy.maxHp, enemy.hp + Math.max(0, before - run.hp));
+        break;
+      }
+      case 'block': enemy.block += intent.b; break;
+      case 'buff': enemy.strength += intent.n; break;
+      case 'weak': combat.weak += intent.n; break;
+      case 'vuln': combat.vuln += intent.n; break;
+      case 'soggy':
+        combat.discardPile.push(makeCard(run.rng.chance(0.3) ? 'barnacled' : 'waterlogged', false));
+        say(run, `${enemy.name} soggies your deck!`, 2.2);
+        break;
+      case 'heal': enemy.hp = Math.min(enemy.maxHp, enemy.hp + intent.n); break;
+      default: break;
     }
     if (enemy.vuln > 0) enemy.vuln--;
     if (enemy.weak > 0) enemy.weak--;
-    if (!enemy.dead) rollIntent(rng, enemy);
+    enemy.intentIndex++;
+    enemy.intent = currentIntent(run, enemy);
+    if (run.hp <= 0) break;
   }
-  if (c.over) return events;
-
-  // New player turn: tide swings, block fades (anchor charm keeps some).
-  c.turn++;
-  c.cardsPlayed = 0;
-  c.energy = c.maxEnergy;
-  const keep = relicHook(run, "keepBlock");
-  c.block = Math.min(c.block, keep);
-  c.tide = clamp(c.tide + (c.turn % 2 === 0 ? 1 : -1), -3, 3);
-  events.push({ type: "tide", tide: c.tide });
-  if (c.powers.strPerTurn) c.str += c.powers.strPerTurn;
-  if (c.powers.blockPerTurn) c.block += c.powers.blockPerTurn;
-  drawCards(c, rng, PLAYER.draw + c.powers.drawPerTurn, events);
-  events.push({ type: "newTurn", turn: c.turn });
-  return events;
+  checkCombatEnd(run);
+  if (!combat.over) beginPlayerTurn(run, false);
 }
-
-export { CARDS };

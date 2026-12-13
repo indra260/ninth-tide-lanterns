@@ -1,158 +1,169 @@
-// Run state: one keeper, one deck, three reefs. Owns everything that
-// persists between rooms; combat.js owns everything inside a fight.
-import { Rng } from "./random.js";
-import { generateMap, advanceMap } from "./mapgen.js";
-import { starterDeck, rollRewardCards, makeCard, REWARD_POOL, CARDS } from "./cards.js";
-import { RELICS, rollRelic, relicHook } from "./relics.js";
-import { rollEvent } from "./events.js";
-import { PLAYER, clamp } from "./config.js";
+// run.js — the state of one run down the drowned post road: deck, relics,
+// gold, charts, and the bookkeeping the end screen scores you on.
+
+import { Rng } from './random.js';
+import { starterDeck, draftChoices, makeCard, cardPrice } from './cards.js';
+import { generateChart } from './mapgen.js';
+import { draftRelics, hasRelic } from './relics.js';
+import { pickEvent } from './events.js';
 
 export function newRun(seed) {
+  const rng = new Rng(seed);
   const run = {
     seed,
-    mapRng: new Rng(seed ^ 0x9e3779b9),
-    combatRng: new Rng(seed ^ 0x85ebca6b),
-    lootRng: new Rng(seed ^ 0xc2b2ae35),
-    act: 0,
-    map: null,
+    rng,
+    screen: 'title',
+    reef: 0,
+    hp: 72,
+    maxHp: 72,
+    gold: 99,
     deck: starterDeck(),
     relics: [],
-    hp: PLAYER.maxHp,
-    maxHp: PLAYER.maxHp,
-    gold: PLAYER.startGold,
+    charts: [generateChart(rng, 0), generateChart(rng, 1), generateChart(rng, 2)],
+    atNode: null,
+    combat: null,
+    reward: null,
+    shop: null,
+    event: null,
+    rest: null,
+    overlay: null, // 'deck' | 'help' | 'pause' | null
+    message: '',
+    messageUntil: 0,
+    stats: {
+      rooms: 0, battles: 0, elites: 0, bosses: 0, cardsPlayed: 0,
+      damageDealt: 0, damageTaken: 0, goldEarned: 0, bestChain: 0,
+      turns: 0, startedAt: Date.now(),
+    },
     seenEvents: [],
-    stats: { kills: 0, cardsPlayed: 0, floors: 0, goldEarned: 0, combats: 0, startedAt: Date.now() },
-    finished: false,
-    wonRun: false,
+    emberUsed: false,
+    pendingStrength: 0,
+    removalPrice: 75,
+    muted: false,
+    shake: 0,
+    flash: 0,
+    time: 0,
+    selectedCard: -1,
+    hoverCard: -1,
+    hoverEnemy: -1,
+    floaters: [],
+    particles: [],
+    log: [],
   };
-  run.map = generateMap(run.mapRng, 0);
   return run;
 }
 
-export function gainRelic(run, relicId) {
-  if (!relicId || run.relics.includes(relicId)) return null;
-  run.relics.push(relicId);
-  const hook = RELICS[relicId].hook;
-  if (hook.maxHp) {
-    run.maxHp += hook.maxHp;
-    run.hp += hook.maxHp;
-  }
-  return relicId;
+export function chart(run) {
+  return run.charts[run.reef];
 }
 
-export function heal(run, amt) {
-  const healed = Math.min(run.maxHp - run.hp, Math.max(0, amt));
-  run.hp += healed;
-  return healed;
+export function say(run, text, seconds) {
+  run.message = text;
+  run.messageUntil = run.time + (seconds || 3.2);
 }
 
-// What happens when the keeper steps onto a map node.
-export function enterNode(run, node) {
-  advanceMap(run.map, node.id);
-  run.stats.floors++;
-  switch (node.type) {
-    case "battle": case "elite": case "boss":
-      run.stats.combats++;
-      return { screen: "combat", kind: node.type };
-    case "event": {
-      const event = rollEvent(run.lootRng, run.seenEvents);
-      run.seenEvents.push(event.id);
-      return { screen: "event", event };
-    }
-    case "rest": return { screen: "rest" };
-    case "shop": return { screen: "shop", stock: rollShop(run) };
-    default: return { screen: "map" };
-  }
+export function logLine(run, text) {
+  run.log.unshift(text);
+  if (run.log.length > 6) run.log.length = 6;
 }
 
-// Rewards after a won fight. Elites and bosses also drop a relic.
-export function combatReward(run, kind) {
-  const rng = run.lootRng;
-  let gold = kind === "boss" ? rng.int(70, 90) : kind === "elite" ? rng.int(40, 60) : rng.int(14, 26);
-  gold = Math.round(gold * (1 + relicHook(run, "goldBonus")));
-  run.gold += gold;
-  run.stats.goldEarned += gold;
-  const healed = heal(run, relicHook(run, "healAfterCombat"));
-  const choices = 3 + relicHook(run, "extraReward");
-  const cards = rollRewardCards(rng, choices);
-  let relic = null;
-  if (kind === "elite" || kind === "boss") {
-    relic = gainRelic(run, rollRelic(rng, run.relics));
-  }
-  return { gold, cards, relic, healed, kind };
+export function heal(run, amount) {
+  const before = run.hp;
+  run.hp = Math.min(run.maxHp, run.hp + amount);
+  return run.hp - before;
 }
 
-// After a boss: sail to the next reef, or light the ninth tide and win.
-export function afterBoss(run) {
-  if (run.act >= 2) {
-    run.finished = true;
-    run.wonRun = true;
-    return "victory";
-  }
-  run.act++;
-  run.map = generateMap(run.mapRng, run.act);
-  heal(run, Math.round(run.maxHp * 0.3));
-  return "map";
+export function gainGold(run, amount) {
+  run.gold += amount;
+  if (amount > 0) run.stats.goldEarned += amount;
 }
 
-export function rollShop(run) {
-  const rng = run.lootRng;
-  const cards = rollRewardCards(rng, 4).map((card) => ({
-    card,
-    price: { common: rng.int(45, 60), uncommon: rng.int(70, 90), rare: rng.int(130, 160) }[CARDS[card.defId].rarity] || 60,
-    sold: false,
-  }));
-  const relicId = rollRelic(rng, run.relics);
+export function makeReward(run, kind) {
+  const rng = run.rng;
+  const base = { battle: rng.int(18, 34), elite: rng.int(38, 58), boss: rng.int(70, 95) }[kind];
+  const gold = base + (hasRelic(run, 'harbour-ledger') ? 12 : 0);
+  const relicChoices = kind === 'elite' || kind === 'boss'
+    ? draftRelics(rng, run, hasRelic(run, 'ninth-key') && kind === 'elite' ? 2 : 1)
+    : [];
   return {
-    cards,
-    relic: relicId ? { id: relicId, price: rng.int(140, 175), sold: false } : null,
-    removePrice: 75,
-    removeUsed: false,
+    kind,
+    gold,
+    cards: draftChoices(rng, run.reef, 3),
+    relicChoices,
+    relicTaken: false,
+    healed: 0,
   };
 }
 
-// Apply an event choice; returns human-readable result lines for the UI.
-export function applyEventChoice(run, choice) {
-  const fx = choice.fx || {};
-  const lines = [];
-  const rng = run.lootRng;
-  if (fx.gold) {
-    run.gold = Math.max(0, run.gold + fx.gold);
-    if (fx.gold > 0) run.stats.goldEarned += fx.gold;
-    lines.push((fx.gold > 0 ? "+" : "") + fx.gold + " gold");
-  }
-  if (fx.hp) { run.hp = clamp(run.hp + fx.hp, 1, run.maxHp); lines.push(fx.hp + " HP"); }
-  if (fx.heal) lines.push("Healed " + heal(run, fx.heal) + " HP");
-  if (fx.maxHp) { run.maxHp += fx.maxHp; run.hp += fx.maxHp; lines.push("+" + fx.maxHp + " Max HP"); }
-  if (fx.card) {
-    const card = makeCard(rng.pick(REWARD_POOL));
-    run.deck.push(card);
-    lines.push("Added " + CARDS[card.defId].name + " to your deck");
-  }
-  if (fx.relic) {
-    const id = gainRelic(run, rollRelic(rng, run.relics));
-    lines.push(id ? "Gained relic: " + RELICS[id].name : "No relic left to gain");
-  }
-  if (fx.removeRandom) {
-    for (let i = 0; i < fx.removeRandom && run.deck.length > 5; i++) {
-      const idx = rng.int(0, run.deck.length - 1);
-      const [gone] = run.deck.splice(idx, 1);
-      lines.push("Removed " + CARDS[gone.defId].name + " from your deck");
-    }
-  }
-  if (fx.upgradeRandom) {
-    const pool = run.deck.filter((c) => !c.up && CARDS[c.defId].type !== "status");
-    for (let i = 0; i < fx.upgradeRandom && pool.length; i++) {
-      const card = pool.splice(rng.int(0, pool.length - 1), 1)[0];
-      card.up = true;
-      lines.push("Upgraded " + CARDS[card.defId].name + "+");
-    }
-  }
-  if (!lines.length) lines.push("The fog closes behind you. Nothing changes.");
-  return lines;
+export function makeShop(run) {
+  const rng = run.rng;
+  const cards = draftChoices(rng, run.reef, 5).map((card) => ({
+    card, price: cardPrice(card) + rng.int(-6, 10), sold: false,
+  }));
+  const relics = draftRelics(rng, run, 2).map((id) => ({ id, sold: false }));
+  return { cards, relics, removed: false };
 }
 
-export function runScore(run) {
+export function makeEvent(run) {
+  const event = pickEvent(run.rng, run.seenEvents);
+  run.seenEvents.push(event.id);
+  return { event, resolved: null };
+}
+
+export function applyEventFx(run, fx) {
+  const rng = run.rng;
+  const notes = [];
+  if (fx.gold) {
+    if (fx.gold < 0 && run.gold < -fx.gold) return null;
+    gainGold(run, fx.gold);
+    notes.push(`${fx.gold > 0 ? '+' : ''}${fx.gold} gold`);
+  }
+  if (fx.hp) { run.hp += fx.hp; notes.push(`${fx.hp} HP`); }
+  if (fx.heal) notes.push(`healed ${heal(run, fx.heal)} HP`);
+  if (fx.maxHp) { run.maxHp += fx.maxHp; run.hp += fx.maxHp; notes.push(`+${fx.maxHp} max HP`); }
+  if (fx.curse) { run.deck.push(makeCard(fx.curse, false)); notes.push('a soggy card joins your deck'); }
+  if (fx.relic) {
+    const [id] = draftRelics(rng, run, 1);
+    if (id) { run.relics.push(id); notes.push('a relic is yours'); }
+  }
+  if (fx.cardUp) {
+    const [card] = draftChoices(rng, run.reef, 1);
+    card.up = true;
+    run.deck.push(card);
+    notes.push('an upgraded card joins your deck');
+  }
+  if (fx.cardRare) {
+    const rares = draftChoices(rng, 2, 6).filter((c) => c.id);
+    const card = rares[0] || makeCard('lighthouse-beam', false);
+    run.deck.push(card);
+    notes.push('a rare card joins your deck');
+  }
+  if (fx.cards) {
+    for (const card of draftChoices(rng, run.reef, fx.cards)) run.deck.push(card);
+    notes.push(`${fx.cards} cards join your deck`);
+  }
+  if (fx.removeRandom && run.deck.length > 5) {
+    const idx = rng.int(0, run.deck.length - 1);
+    run.deck.splice(idx, 1);
+    notes.push('a card leaves your deck');
+  }
+  if (fx.upgradeRandom) {
+    const times = fx.upgradeRandom === true ? 1 : fx.upgradeRandom;
+    let done = 0;
+    for (let i = 0; i < times; i++) {
+      const candidates = run.deck.filter((c) => !c.up);
+      if (!candidates.length) break;
+      rng.pick(candidates).up = true;
+      done++;
+    }
+    if (done) notes.push(`${done} card${done > 1 ? 's' : ''} upgraded`);
+  }
+  return notes;
+}
+
+export function scoreRun(run, won) {
   const s = run.stats;
-  return s.floors * 25 + s.kills * 10 + run.gold + (run.wonRun ? 500 : 0) + run.hp * 2;
+  return Math.round(
+    s.rooms * 40 + s.elites * 150 + s.bosses * 500 + s.damageDealt
+    + s.bestChain * 60 + run.gold + run.deck.length * 12
+    + run.relics.length * 90 + (won ? 1500 + run.hp * 10 : 0));
 }

@@ -1,67 +1,86 @@
-// Pointer + keyboard. Hit-tests the rect registries render.js rebuilt
-// last frame, so what you click is exactly what you saw.
-export function attachInput(canvas, G, handlers) {
-  function toGame(e) {
+// input.js — mouse and keyboard against the drawn layout. Coordinates are
+// mapped from CSS pixels into the game's 1280×720 stage, so clicks land
+// where the cards are at any window size.
+
+import { W, H } from './config.js';
+import { hitAt, handLayout } from './render.js';
+
+export function attachInput(canvas, run, handlers) {
+  function toStage(event) {
     const rect = canvas.getBoundingClientRect();
     return {
-      x: ((e.clientX - rect.left) / rect.width) * 1280,
-      y: ((e.clientY - rect.top) / rect.height) * 720,
+      x: ((event.clientX - rect.left) / rect.width) * W,
+      y: ((event.clientY - rect.top) / rect.height) * H,
     };
   }
-  function hit(rects, p) {
-    // Later rects are drawn on top.
-    for (let i = rects.length - 1; i >= 0; i--) {
-      const r = rects[i];
-      if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) return r;
+
+  function hoverCardAt(x, y) {
+    if (run.screen !== 'combat' || !run.combat || run.overlay) return -1;
+    const slots = handLayout(run.combat.hand.length);
+    for (let i = slots.length - 1; i >= 0; i--) {
+      const s = slots[i];
+      if (x >= s.x && x <= s.x + s.w && y >= s.y - 40 && y <= s.y + s.h) return i;
     }
-    return null;
+    return -1;
   }
 
-  canvas.addEventListener("pointermove", (e) => {
-    const p = toGame(e);
-    G.hover = p;
-    const card = hit(G.cardRects.filter((r) => r.zone === "hand"), p);
-    G.hoverCard = card ? card.index : null;
-    if (G.drag) { G.drag.x = p.x; G.drag.y = p.y; G.drag.moved = true; }
+  canvas.addEventListener('pointermove', (event) => {
+    const { x, y } = toStage(event);
+    run.hoverCard = hoverCardAt(x, y);
+    const hit = hitAt(x, y);
+    run.hoverEnemy = hit && hit.action === 'enemy' ? hit.data.slot : -1;
+    canvas.style.cursor = hit || run.hoverCard >= 0 ? 'pointer' : 'default';
   });
 
-  canvas.addEventListener("pointerdown", (e) => {
-    const p = toGame(e);
-    G.hover = p;
-    handlers.onFirstGesture();
-    const card = hit(G.cardRects.filter((r) => r.zone === "hand"), p);
-    if (card && G.screen === "combat" && !G.overlay) {
-      G.drag = { index: card.index, x: p.x, y: p.y, moved: false };
-    }
-  });
-
-  canvas.addEventListener("pointerup", (e) => {
-    const p = toGame(e);
-    G.hover = p;
-    // Drag-release: drop a card on an enemy (attack) or the upper field (skill).
-    if (G.drag && G.drag.moved && G.screen === "combat" && !G.overlay) {
-      const enemy = hit(G.enemyRects, p);
-      const index = G.drag.index;
-      G.drag = null;
-      if (enemy) { handlers.onDragPlay(index, enemy.index); return; }
-      if (p.y < 500) { handlers.onDragPlay(index, null); return; }
+  canvas.addEventListener('pointerdown', (event) => {
+    canvas.focus();
+    const { x, y } = toStage(event);
+    handlers.anyGesture();
+    const cardIndex = hoverCardAt(x, y);
+    if (cardIndex >= 0 && !run.overlay) {
+      handlers.cardClicked(cardIndex);
       return;
     }
-    G.drag = null;
-    const btn = hit(G.buttons, p);
-    if (btn) { handlers.onAction(btn.action, btn.data); return; }
-    const card = hit(G.cardRects, p);
-    if (card) { handlers.onCard(card.zone, card.index); return; }
-    const enemy = hit(G.enemyRects, p);
-    if (enemy && G.screen === "combat") { handlers.onEnemy(enemy.index); return; }
-    const node = hit(G.nodeRects, p);
-    if (node && G.screen === "map") { handlers.onNode(node.node); return; }
-    handlers.onEmptyClick();
+    const hit = hitAt(x, y);
+    if (hit) handlers.action(hit.action, hit.data);
+    else if (run.screen === 'combat') run.selectedCard = -1;
   });
 
-  window.addEventListener("keydown", (e) => {
-    handlers.onFirstGesture();
-    if ([" ", "ArrowUp", "ArrowDown"].includes(e.key)) e.preventDefault();
-    handlers.onKey(e.key);
+  canvas.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    run.selectedCard = -1;
+    if (run.overlay) run.overlay = null;
+  });
+
+  window.addEventListener('keydown', (event) => {
+    const key = event.key.toLowerCase();
+    handlers.anyGesture();
+    if (key === 'escape') {
+      if (run.overlay) run.overlay = null;
+      else run.selectedCard = -1;
+      return;
+    }
+    if (key === 'm') { handlers.action('mute', null); return; }
+    if (key === 'h') { handlers.action('help', null); return; }
+    if (key === 'd') { handlers.action('deck', null); return; }
+    if (key === 'p') {
+      run.overlay = run.overlay === 'pause' ? null : 'pause';
+      return;
+    }
+    if (run.overlay) return;
+    if (run.screen === 'title' && (key === 'enter' || key === ' ')) {
+      handlers.action('start', null);
+      return;
+    }
+    if (run.screen !== 'combat' || !run.combat) return;
+    if (key === 'enter' || key === ' ') {
+      event.preventDefault();
+      handlers.action('endTurn', null);
+      return;
+    }
+    const digit = parseInt(key, 10);
+    if (digit >= 1 && digit <= 9 && digit <= run.combat.hand.length) {
+      handlers.cardClicked(digit - 1);
+    }
   });
 }

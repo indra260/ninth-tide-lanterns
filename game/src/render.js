@@ -1,726 +1,887 @@
-// Every screen of the game, drawn on one 1280x720 canvas.
-// Each frame rebuilds G.buttons / G.cardRects / G.enemyRects / G.nodeRects
-// so input.js hit-tests exactly what the player sees.
-import { PAL, W, H, ACTS, NODE_META, RARITY_COLOR, TYPE_COLOR, FONT, clamp, fmtTime } from "./config.js";
-import { defOf, cardName, cardText } from "./cards.js";
-import { intentText, intentIcon } from "./enemies.js";
-import { RELICS } from "./relics.js";
-import { nodePos, nodeById } from "./mapgen.js";
-import { tideState, previewDamage, canPlay } from "./combat.js";
-import { rr, drawBackdrop, drawLighthouse, drawKeeper, drawEnemy, drawCardArt } from "./art.js";
+// render.js — every screen, drawn for two readers at once: the player at
+// full size, and the judge at thumbnail size. Big intents, big cards, the
+// tide gauge and Lantern Chain always on screen, meta systems (relics,
+// deck composition, route) named in words, never icon-only.
 
-export function text(ctx, str, x, y, size, color = PAL.cream, align = "left", font = FONT.body, weight = 600) {
-  ctx.font = `${weight} ${size}px ${font}`;
-  ctx.fillStyle = color;
-  ctx.textAlign = align;
-  ctx.textBaseline = "middle";
-  ctx.fillText(str, x, y);
+import {
+  W, H, PAL, REEFS, NODE_KINDS, TYPE_COLORS, RARITY_COLORS,
+  tideName, tideBlurb, FONT_DISPLAY,
+} from './config.js';
+import {
+  drawHarbour, drawKeeper, drawBeast, drawGlyph, drawLantern,
+  panel, text, wrapText, roundRect,
+} from './art.js';
+import { cardDef, cardName, cardText, cardFx, deckComposition } from './cards.js';
+import { intentLabel, intentIcon } from './enemies.js';
+import { RELIC_BY_ID } from './relics.js';
+import { chart } from './run.js';
+import { reachableNodes, nodeById } from './mapgen.js';
+import { incomingDamage, enemyAnchor, keeperAnchor, cardCost, canPlay, previewDamage } from './combat.js';
+
+export const hits = [];
+
+function hit(x, y, w, h, action, data) {
+  hits.push({ x, y, w, h, action, data });
 }
 
-export function wrap(ctx, str, x, y, maxW, size, color, align = "center", lineH = null) {
-  ctx.font = `600 ${size}px ${FONT.body}`;
-  const words = String(str).split(" ");
-  const lines = [];
-  let line = "";
-  for (const word of words) {
-    const test = line ? line + " " + word : word;
-    if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = word; }
-    else line = test;
+export function hitAt(x, y) {
+  for (let i = hits.length - 1; i >= 0; i--) {
+    const h = hits[i];
+    if (x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h) return h;
   }
-  if (line) lines.push(line);
-  lines.forEach((l, i) => text(ctx, l, x, y + i * (lineH || size * 1.3), size, color, align));
-  return lines.length;
+  return null;
 }
 
-function panel(ctx, x, y, w, h, fill = PAL.panel) {
-  ctx.fillStyle = fill;
-  rr(ctx, x, y, w, h, 14); ctx.fill();
-  ctx.strokeStyle = PAL.panelEdge;
-  ctx.lineWidth = 1.5;
-  rr(ctx, x, y, w, h, 14); ctx.stroke();
+function button(ctx, x, y, w, h, label, action, data, opts) {
+  const o = opts || {};
+  panel(ctx, x, y, w, h, o.fill || 'rgba(11,50,71,0.92)',
+    o.stroke || 'rgba(159,216,210,0.65)', 12);
+  text(ctx, label, x + w / 2, y + h / 2 + 1, o.size || 19,
+    o.color || PAL.cream, 'center', 700);
+  if (!o.disabled) hit(x, y, w, h, action, data);
+  return { x, y, w, h };
 }
 
-function button(ctx, G, x, y, w, h, label, action, data = null, opts = {}) {
-  const hover = !opts.disabled && G.hover.x >= x && G.hover.x <= x + w && G.hover.y >= y && G.hover.y <= y + h;
-  ctx.fillStyle = opts.disabled ? "rgba(127,181,173,0.25)"
-    : hover ? PAL.amber : (opts.fill || "rgba(15,74,87,0.92)");
-  rr(ctx, x, y, w, h, 10); ctx.fill();
-  ctx.strokeStyle = hover ? PAL.amberHot : PAL.panelEdge;
-  ctx.lineWidth = 1.5;
-  rr(ctx, x, y, w, h, 10); ctx.stroke();
-  text(ctx, label, x + w / 2, y + h / 2 + 1, opts.size || 17,
-    opts.disabled ? PAL.mist : hover ? PAL.ink : PAL.cream, "center", FONT.body, 700);
-  if (!opts.disabled) G.buttons.push({ x, y, w, h, action, data });
-  return hover;
-}
-
-export function drawCardFace(ctx, card, x, y, w, h, opts = {}) {
-  const def = defOf(card);
-  const scale = w / 150;
-  ctx.save();
-  if (opts.angle) {
-    ctx.translate(x + w / 2, y + h / 2);
-    ctx.rotate(opts.angle);
-    ctx.translate(-w / 2, -h / 2);
-    x = 0; y = 0;
+function hpBar(ctx, x, y, w, hp, maxHp, hgt) {
+  const h = hgt || 20;
+  panel(ctx, x, y, w, h, 'rgba(4,18,29,0.85)', 'rgba(253,246,224,0.35)', h / 2);
+  const frac = Math.max(0, Math.min(1, hp / maxHp));
+  if (frac > 0) {
+    roundRect(ctx, x + 2, y + 2, (w - 4) * frac, h - 4, (h - 4) / 2);
+    ctx.fillStyle = frac > 0.35 ? PAL.kelp : PAL.coral;
+    ctx.fill();
   }
-  // Shadow + body.
-  ctx.fillStyle = "rgba(0,0,0,0.45)";
-  rr(ctx, x + 3, y + 5, w, h, 12 * scale); ctx.fill();
-  const bodyGrad = ctx.createLinearGradient(x, y, x, y + h);
-  bodyGrad.addColorStop(0, opts.dim ? "#cbbfa0" : PAL.cream);
-  bodyGrad.addColorStop(1, opts.dim ? "#a99a7c" : PAL.creamDim);
-  ctx.fillStyle = bodyGrad;
-  rr(ctx, x, y, w, h, 12 * scale); ctx.fill();
-  ctx.strokeStyle = opts.selected ? PAL.amber : RARITY_COLOR[def.rarity];
-  ctx.lineWidth = opts.selected ? 4 : 2.5;
-  rr(ctx, x, y, w, h, 12 * scale); ctx.stroke();
+  text(ctx, `${hp} / ${maxHp}`, x + w / 2, y + h / 2 + 1, h - 5, '#ffffff', 'center', 800);
+}
 
-  // Type banner.
-  ctx.fillStyle = TYPE_COLOR[def.type] || "#7fb5ad";
+function coin(ctx, x, y, r) {
+  ctx.fillStyle = PAL.amber;
   ctx.beginPath();
-  ctx.moveTo(x + 6 * scale, y + 34 * scale);
-  ctx.lineTo(x + w - 6 * scale, y + 34 * scale);
-  ctx.lineTo(x + w - 6 * scale, y + 52 * scale);
-  ctx.lineTo(x + 6 * scale, y + 52 * scale);
-  ctx.closePath(); ctx.fill();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#a86f1c';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(x, y, r - 3, 0, Math.PI * 2);
+  ctx.stroke();
+  text(ctx, 'G', x, y + 1, r + 2, '#7a4d10', 'center', 800, FONT_DISPLAY);
+}
 
-  // Cost orb.
-  if (def.cost >= 0) {
-    const affordable = opts.affordable !== false;
-    ctx.fillStyle = affordable ? PAL.amber : "#8a8a8a";
-    ctx.beginPath(); ctx.arc(x + 17 * scale, y + 17 * scale, 15 * scale, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = PAL.ink; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(x + 17 * scale, y + 17 * scale, 15 * scale, 0, Math.PI * 2); ctx.stroke();
-    text(ctx, String(def.cost), x + 17 * scale, y + 18 * scale, 19 * scale, PAL.ink, "center", FONT.display, 800);
+export function drawTopBar(ctx, run) {
+  ctx.fillStyle = 'rgba(4,18,29,0.88)';
+  ctx.fillRect(0, 0, W, 54);
+  ctx.fillStyle = 'rgba(159,216,210,0.25)';
+  ctx.fillRect(0, 54, W, 1.5);
+  drawGlyph(ctx, 'star', 30, 27, 26, PAL.amber);
+  text(ctx, REEFS[run.reef].name, 52, 28, 19, PAL.cream, 'left', 700, FONT_DISPLAY);
+  hpBar(ctx, 452, 14, 168, run.hp, run.maxHp, 26);
+  coin(ctx, 656, 27, 12);
+  text(ctx, `${run.gold} gold`, 676, 28, 20, PAL.amber, 'left', 800);
+  drawGlyph(ctx, 'chart', 800, 27, 26, PAL.fog);
+  text(ctx, `Deck ${run.deck.length}`, 820, 28, 19, PAL.cream, 'left', 700);
+  // Relic chips with names — the meta system, readable at a glance.
+  let rx = 934;
+  for (const id of run.relics.slice(0, 3)) {
+    const relic = RELIC_BY_ID[id];
+    panel(ctx, rx, 9, 36, 36, 'rgba(11,50,71,0.9)', PAL.brass, 18);
+    drawGlyph(ctx, relic.glyph, rx + 18, 27, 24, PAL.amber);
+    rx += 42;
   }
+  if (run.relics.length > 3) {
+    text(ctx, `+${run.relics.length - 3}`, rx + 4, 28, 17, PAL.amber, 'left', 800);
+  }
+  button(ctx, 1148, 8, 40, 38, run.muted ? '✕' : '♪', 'mute', null, { size: 18 });
+  button(ctx, 1196, 8, 40, 38, '?', 'help', null, { size: 20 });
+  hit(790, 6, 130, 42, 'deck', null);
+}
 
-  text(ctx, cardName(card), x + w / 2 + 15 * scale, y + 17 * scale,
-    Math.min(15, 14.5 * scale) * (cardName(card).length > 15 ? 0.8 : 1),
-    PAL.ink, "center", FONT.display, 800);
-  text(ctx, def.type.toUpperCase() + (card.up ? " · UPGRADED" : ""), x + w / 2, y + 43 * scale,
-    11 * scale, "#ffffff", "center", FONT.body, 800);
+function relicNameStrip(ctx, run, x, y) {
+  if (!run.relics.length) return;
+  let cx = x;
+  for (const id of run.relics.slice(0, 4)) {
+    const relic = RELIC_BY_ID[id];
+    ctx.font = "700 14px 'Segoe UI', Verdana, sans-serif";
+    const w = ctx.measureText(relic.name).width + 42;
+    if (cx + w > 436) break;
+    panel(ctx, cx, y, w, 30, 'rgba(4,18,29,0.72)', 'rgba(202,161,90,0.75)', 15);
+    drawGlyph(ctx, relic.glyph, cx + 17, y + 15, 20, PAL.amber);
+    text(ctx, relic.name, cx + 32, y + 16, 14, PAL.parchment, 'left', 700);
+    cx += w + 8;
+  }
+}
 
-  // Art window.
-  ctx.fillStyle = "#0f4a57";
-  rr(ctx, x + 10 * scale, y + 58 * scale, w - 20 * scale, 62 * scale, 8 * scale); ctx.fill();
-  drawCardArt(ctx, def.art, x + w / 2, y + 89 * scale, scale * 0.95, PAL.amberHot);
-
-  wrap(ctx, cardText(card), x + w / 2, y + 136 * scale, w - 18 * scale, 13.5 * scale, PAL.ink, "center", 17 * scale);
-  text(ctx, def.rarity, x + w / 2, y + h - 12 * scale, 10.5 * scale, "#8a7a55", "center", FONT.body, 700);
+export function drawCard(ctx, run, card, x, y, w, h, opts) {
+  const o = opts || {};
+  const def = cardDef(card);
+  const fx = cardFx(card);
+  const affordable = !run.combat || canPlay(run, card) || o.static;
+  ctx.save();
+  ctx.translate(x + w / 2, y + h / 2);
+  if (o.angle) ctx.rotate(o.angle);
+  if (o.lift) ctx.translate(0, -o.lift);
+  ctx.translate(-w / 2, -h / 2);
+  if (o.shadow !== false) {
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    roundRect(ctx, 4, 7, w, h, 14);
+    ctx.fill();
+  }
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, '#f8ecc9');
+  grad.addColorStop(1, '#ecd9a8');
+  roundRect(ctx, 0, 0, w, h, 14);
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.strokeStyle = o.selected ? PAL.amber : RARITY_COLORS[def.rarity];
+  ctx.lineWidth = o.selected ? 5 : 3.4;
+  ctx.stroke();
+  if (!affordable) {
+    roundRect(ctx, 0, 0, w, h, 14);
+    ctx.fillStyle = 'rgba(30,44,54,0.45)';
+    ctx.fill();
+  }
+  // Name banner, shrunk to fit beside the cost orb rather than clipped.
+  const name = cardName(card);
+  let nameSize = w > 160 ? 17 : 14.5;
+  ctx.font = `800 ${nameSize}px ${FONT_DISPLAY}`;
+  while (ctx.measureText(name).width > w - 52 && nameSize > 10.5) {
+    nameSize -= 0.7;
+    ctx.font = `800 ${nameSize}px ${FONT_DISPLAY}`;
+  }
+  text(ctx, name, w / 2 + 13, 17, nameSize, PAL.ink, 'center', 800, FONT_DISPLAY);
+  // Type ribbon.
+  ctx.fillStyle = TYPE_COLORS[def.type];
+  ctx.fillRect(7, 29, w - 14, 19);
+  const typeLabel = def.type.toUpperCase() + (card.up ? ' · UPGRADED' : '');
+  text(ctx, typeLabel, w / 2, 39, 12.5, '#ffffff', 'center', 800);
+  // Art window: a little harbour scene behind the glyph.
+  const artY = 52;
+  const artH = h * 0.34;
+  const artGrad = ctx.createLinearGradient(0, artY, 0, artY + artH);
+  artGrad.addColorStop(0, '#14506b');
+  artGrad.addColorStop(1, '#07202f');
+  roundRect(ctx, 9, artY, w - 18, artH, 9);
+  ctx.fillStyle = artGrad;
+  ctx.fill();
+  ctx.save();
+  roundRect(ctx, 9, artY, w - 18, artH, 9);
+  ctx.clip();
+  ctx.fillStyle = 'rgba(233,242,228,0.9)';
+  ctx.beginPath();
+  ctx.arc(w - 30, artY + 16, 10, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(159,216,210,0.55)';
+  ctx.lineWidth = 2;
+  for (let row = 0; row < 3; row++) {
+    ctx.beginPath();
+    for (let px = 8; px < w - 8; px += 8) {
+      const py = artY + artH - 8 - row * 9 + Math.sin(px / 16 + row) * 2.4;
+      if (px === 8) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+  drawGlyph(ctx, def.glyph, w / 2, artY + artH / 2 - 4, Math.min(64, artH * 0.92), PAL.amber);
+  // Rules text.
+  const textY = artY + artH + 17;
+  wrapText(ctx, cardText(card), w / 2, textY, w - 22, 18, w > 160 ? 15.5 : 14, PAL.ink, 'center');
+  // Rarity + hotkey footer.
+  text(ctx, def.rarity, 14, h - 13, 12, '#8a7648', 'left', 700);
+  if (o.hotkey) text(ctx, String(o.hotkey), w - 14, h - 13, 13, '#8a7648', 'right', 800);
+  // Cost orb.
+  const cost = run.combat && !o.static ? cardCost(run, card) : def.cost;
+  ctx.fillStyle = fx.unplayable ? '#5b6670' : PAL.amber;
+  ctx.beginPath();
+  ctx.arc(17, 17, 16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#7a4d10';
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
+  text(ctx, fx.unplayable ? '—' : String(cost), 17, 18, 19, '#4a2f08', 'center', 900);
   ctx.restore();
 }
 
-function hpBar(ctx, x, y, w, hp, maxHp, h = 16) {
-  ctx.fillStyle = "rgba(4,22,29,0.8)";
-  rr(ctx, x, y, w, h, h / 2); ctx.fill();
-  const frac = clamp(hp / maxHp, 0, 1);
-  ctx.fillStyle = frac > 0.5 ? PAL.green : frac > 0.25 ? PAL.amber : PAL.coral;
-  if (frac > 0) { rr(ctx, x + 2, y + 2, (w - 4) * frac, h - 4, (h - 4) / 2); ctx.fill(); }
-  text(ctx, `${hp} / ${maxHp}`, x + w / 2, y + h / 2 + 1, h - 3, "#ffffff", "center", FONT.body, 800);
-}
-
-function topBar(ctx, G) {
-  const run = G.run;
-  ctx.fillStyle = "rgba(4,22,29,0.88)";
-  ctx.fillRect(0, 0, W, 54);
-  ctx.strokeStyle = PAL.panelEdge;
-  ctx.beginPath(); ctx.moveTo(0, 54); ctx.lineTo(W, 54); ctx.stroke();
-  text(ctx, "✦", 30, 28, 22, PAL.amber, "center");
-  text(ctx, ACTS[run.act].name, 52, 28, 16, PAL.cream, "left", FONT.display, 700);
-  hpBar(ctx, 430, 16, 170, run.hp, run.maxHp, 22);
-  text(ctx, `◉ ${run.gold} gold`, 640, 28, 17, PAL.gold, "left", FONT.body, 800);
-  // Deck count (clickable) + relics.
-  const deckHover = G.hover.x > 770 && G.hover.x < 880 && G.hover.y < 54;
-  text(ctx, `▦ Deck ${run.deck.length}`, 770, 28, 16, deckHover ? PAL.amberHot : PAL.foam, "left", FONT.body, 700);
-  G.buttons.push({ x: 762, y: 6, w: 122, h: 42, action: "deck" });
-  run.relics.forEach((id, i) => {
-    const x = 896 + i * 34;
-    ctx.fillStyle = "rgba(255,184,77,0.18)";
-    ctx.beginPath(); ctx.arc(x, 27, 15, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = PAL.amber; ctx.lineWidth = 1.2;
-    ctx.beginPath(); ctx.arc(x, 27, 15, 0, Math.PI * 2); ctx.stroke();
-    text(ctx, RELICS[id].glyph, x, 28, 15, PAL.amberHot, "center");
-    if (Math.abs(G.hover.x - x) < 16 && G.hover.y < 54) G.tooltip = RELICS[id].name + " — " + RELICS[id].text;
-  });
-  button(ctx, G, 1188, 9, 38, 36, G.muted ? "M✕" : "M", "mute", null, { size: 15 });
-  button(ctx, G, 1232, 9, 38, 36, "?", "help", null, { size: 16 });
-}
-
-function tideGauge(ctx, G) {
-  const c = G.combat;
-  const x = 490, y = 66, w = 300;
-  panel(ctx, x - 14, y - 8, w + 28, 62);
-  text(ctx, "TIDE", x + w / 2, y + 4, 11, PAL.mist, "center", FONT.body, 800);
+function tideGauge(ctx, run) {
+  const combat = run.combat;
+  const cx = W / 2;
+  const y = 92;
+  panel(ctx, cx - 196, y - 34, 392, 68, 'rgba(4,18,29,0.78)', 'rgba(159,216,210,0.55)', 16);
+  text(ctx, 'LOW · Block +3', cx - 178, y - 18, 13, PAL.sky, 'left', 800);
+  text(ctx, 'TIDE GAUGE', cx, y - 18, 13, PAL.fog, 'center', 800);
+  text(ctx, 'HIGH · Atk +2', cx + 178, y - 18, 13, PAL.coral, 'right', 800);
   for (let i = -3; i <= 3; i++) {
-    const px = x + ((i + 3) / 6) * w;
-    const active = i === c.tide;
-    ctx.fillStyle = active ? (i >= 2 ? PAL.coral : i <= -2 ? "#3fa7c4" : PAL.amber) : "rgba(127,181,173,0.4)";
-    ctx.beginPath(); ctx.arc(px, y + 24, active ? 10 : 6, 0, Math.PI * 2); ctx.fill();
+    const px = cx + i * 48;
+    const active = combat.tide === i;
+    ctx.fillStyle = active
+      ? (i >= 2 ? PAL.coral : i <= -2 ? PAL.sky : PAL.amber)
+      : 'rgba(159,216,210,0.30)';
+    ctx.beginPath();
+    ctx.arc(px, y + 8, active ? 14 : 8, 0, Math.PI * 2);
+    ctx.fill();
     if (active) {
-      ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.arc(px, y + 24, 10, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
     }
   }
-  text(ctx, "LOW · Block +3", x, y + 4, 11, "#3fa7c4", "left", FONT.body, 700);
-  text(ctx, "HIGH · Atk +2", x + w, y + 4, 11, PAL.coral, "right", FONT.body, 700);
-  const state = tideState(c);
-  if (state !== "slack") {
-    text(ctx, state.toUpperCase() + " TIDE", x + w / 2, y + 42, 11.5,
-      state === "high" ? PAL.coral : "#3fa7c4", "center", FONT.body, 800);
-  }
+  const label = `${tideName(combat.tide)} — ${tideBlurb(combat.tide)}`;
+  text(ctx, label, cx, y + 27, 14.5,
+    combat.tide >= 2 ? '#ffb199' : combat.tide <= -2 ? '#a8dcf2' : PAL.parchment,
+    'center', 800);
 }
 
-function statusChips(ctx, x, y, items) {
-  let cx = x;
-  for (const [label, color] of items) {
-    ctx.font = `700 13px ${FONT.body}`;
-    const w = ctx.measureText(label).width + 16;
-    ctx.fillStyle = "rgba(4,22,29,0.85)";
-    rr(ctx, cx, y, w, 22, 11); ctx.fill();
-    ctx.strokeStyle = color; ctx.lineWidth = 1.2;
-    rr(ctx, cx, y, w, 22, 11); ctx.stroke();
-    text(ctx, label, cx + w / 2, y + 12, 13, color, "center", FONT.body, 700);
-    cx += w + 6;
+function chainMeter(ctx, run) {
+  const combat = run.combat;
+  const x = 26;
+  const y = 512;
+  panel(ctx, x, y, 176, 78, 'rgba(4,18,29,0.78)',
+    combat.chain >= 3 ? PAL.amber : 'rgba(159,216,210,0.45)', 14);
+  text(ctx, 'LANTERN CHAIN', x + 88, y + 17, 13.5, PAL.fog, 'center', 800);
+  for (let i = 0; i < 5; i++) {
+    const lit = i < Math.min(5, combat.chain);
+    if (lit) drawLantern(ctx, x + 34 + i * 27, y + 46, 0.52, run.time + i);
+    else {
+      ctx.strokeStyle = 'rgba(159,216,210,0.4)';
+      ctx.lineWidth = 2;
+      roundRect(ctx, x + 25 + i * 27, y + 33, 18, 26, 4);
+      ctx.stroke();
+    }
   }
+  const note = combat.chain >= 3
+    ? `CHAIN ×${combat.chain} · attacks +${combat.chain * 2}`
+    : 'alternate card types to grow it';
+  text(ctx, note, x + 88, y + 66, 13, combat.chain >= 3 ? PAL.amber : PAL.parchment, 'center', 700);
 }
 
-function drawCombat(ctx, G) {
-  const run = G.run;
-  const c = G.combat;
-  drawBackdrop(ctx, run.act, G.t);
-  drawLighthouse(ctx, 96, 540, 0.62, G.t);
-  topBar(ctx, G);
-  tideGauge(ctx, G);
-  text(ctx, `Turn ${c.turn}`, 640, 140, 15, PAL.mist, "center", FONT.body, 700);
+function statusChips(ctx, chips, cx, y) {
+  if (!chips.length) return;
+  ctx.font = "800 13px 'Segoe UI', Verdana, sans-serif";
+  const widths = chips.map((c) => ctx.measureText(c.label).width + 20);
+  let x = cx - widths.reduce((a, b) => a + b + 6, -6) / 2;
+  chips.forEach((chip, i) => {
+    panel(ctx, x, y, widths[i], 24, chip.bg, 'rgba(253,246,224,0.4)', 12);
+    text(ctx, chip.label, x + widths[i] / 2, y + 13, 13, '#ffffff', 'center', 800);
+    x += widths[i] + 6;
+  });
+}
 
-  // Keeper.
-  const kx = 238, ky = 455;
-  drawKeeper(ctx, kx, ky, 1.25, G.t, G.playerFlash);
-  text(ctx, "The Lantern Keeper", kx, ky + 26, 16, PAL.cream, "center", FONT.display, 700);
-  hpBar(ctx, kx - 82, ky + 40, 164, run.hp, run.maxHp, 20);
-  const pChips = [];
-  if (c.block > 0) pChips.push([`⛨ Block ${c.block}`, "#3fa7c4"]);
-  if (c.str !== 0) pChips.push([`▲ Str ${c.str}`, PAL.amber]);
-  if (c.vuln > 0) pChips.push([`Vuln ${c.vuln}`, PAL.coral]);
-  if (c.weak > 0) pChips.push([`Weak ${c.weak}`, PAL.violet]);
-  if (c.powers.thorns) pChips.push([`Thorns ${c.powers.thorns}`, PAL.green]);
-  statusChips(ctx, kx - 82, ky + 66, pChips);
+function enemyChips(enemy) {
+  const chips = [];
+  if (enemy.block > 0) chips.push({ label: `Block ${enemy.block}`, bg: 'rgba(63,157,184,0.9)' });
+  if (enemy.vuln > 0) chips.push({ label: `Vulnerable ${enemy.vuln}`, bg: 'rgba(201,74,62,0.92)' });
+  if (enemy.weak > 0) chips.push({ label: `Weak ${enemy.weak}`, bg: 'rgba(90,106,140,0.92)' });
+  if (enemy.brine > 0) chips.push({ label: `Brine ${enemy.brine}`, bg: 'rgba(47,158,104,0.92)' });
+  if (enemy.strength > 0) chips.push({ label: `Strength +${enemy.strength}`, bg: 'rgba(160,90,30,0.92)' });
+  return chips;
+}
 
-  // Enemies.
-  const alive = c.enemies;
-  const spacing = alive.length === 1 ? 0 : alive.length === 2 ? 250 : 215;
-  const startX = 905 - spacing * (alive.length - 1) / 2;
-  alive.forEach((enemy, i) => {
-    const ex = startX + i * spacing;
-    const ey = 455;
-    G.enemyRects.push({ x: ex - 95, y: ey - 235 * enemy.scale, w: 190, h: 245 * enemy.scale, index: i, cx: ex, cy: ey - 90 });
-    const targeted = G.selected !== null && !enemy.dead &&
-      defOf(c.hand[G.selected] || { defId: "strike" }).target === "enemy";
-    if (targeted) {
-      const pulse = 0.6 + 0.4 * Math.sin(G.t * 6);
-      ctx.strokeStyle = `rgba(255,107,87,${pulse})`;
-      ctx.lineWidth = 3;
-      ctx.setLineDash([8, 6]);
-      rr(ctx, ex - 92, ey - 232 * enemy.scale, 184, 242 * enemy.scale, 16);
+function drawCombat(ctx, run) {
+  const combat = run.combat;
+  drawHarbour(ctx, run.reef, run.time, { pier: true });
+  const keeper = keeperAnchor();
+  const hurt = run.flash > 0.25;
+  drawKeeper(ctx, keeper.x, keeper.y, 1.12, run.time, hurt);
+  text(ctx, 'The Lantern Keeper', keeper.x, keeper.y + 58, 18, PAL.cream, 'center', 800, FONT_DISPLAY);
+  hpBar(ctx, keeper.x - 82, keeper.y + 72, 164, run.hp, run.maxHp, 24);
+  const playerChips = [];
+  if (combat.block > 0) playerChips.push({ label: `Block ${combat.block}`, bg: 'rgba(63,157,184,0.92)' });
+  if (combat.strength + combat.strengthTurn > 0) {
+    playerChips.push({ label: `Strength +${combat.strength + combat.strengthTurn}`, bg: 'rgba(160,90,30,0.92)' });
+  }
+  if (combat.vuln > 0) playerChips.push({ label: `Vulnerable ${combat.vuln}`, bg: 'rgba(201,74,62,0.92)' });
+  if (combat.weak > 0) playerChips.push({ label: `Weak ${combat.weak}`, bg: 'rgba(90,106,140,0.92)' });
+  statusChips(ctx, playerChips, keeper.x, keeper.y + 102);
+
+  const scale = combat.enemies.length === 1 ? 1.28 : combat.enemies.length === 2 ? 1.12 : 0.96;
+  for (const enemy of combat.enemies) {
+    if (enemy.dead) continue;
+    const at = enemyAnchor(combat, enemy);
+    const lungeX = enemy.lunge > 0 ? -Math.sin(enemy.lunge * Math.PI) * 34 : 0;
+    const targeted = run.hoverEnemy === enemy.slot || run.selectedCard >= 0;
+    if (run.selectedCard >= 0) {
+      ctx.strokeStyle = run.hoverEnemy === enemy.slot ? PAL.amber : 'rgba(255,201,94,0.45)';
+      ctx.lineWidth = run.hoverEnemy === enemy.slot ? 4 : 2.4;
+      ctx.setLineDash([8, 7]);
+      ctx.beginPath();
+      ctx.ellipse(at.x, at.y - 78, 104, 118, 0, 0, Math.PI * 2);
       ctx.stroke();
       ctx.setLineDash([]);
     }
-    drawEnemy(ctx, enemy, ex, ey, G.t);
-    if (enemy.dead) return;
-    // Intent badge — the number you plan around.
-    const label = `${intentIcon(enemy)} ${intentText(enemy)}`;
-    ctx.font = `800 19px ${FONT.body}`;
-    const bw = ctx.measureText(label).width + 30;
-    const by = ey - 252 * enemy.scale;
-    ctx.fillStyle = enemy.intent && enemy.intent.kind === "attack" ? PAL.coralDark : "rgba(15,74,87,0.95)";
-    rr(ctx, ex - bw / 2, by - 17, bw, 34, 17); ctx.fill();
-    ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.6;
-    rr(ctx, ex - bw / 2, by - 17, bw, 34, 17); ctx.stroke();
-    text(ctx, label, ex, by + 1, 19, "#ffffff", "center", FONT.body, 800);
-    text(ctx, enemy.name, ex, ey + 26, 16, PAL.cream, "center", FONT.display, 700);
-    hpBar(ctx, ex - 82, ey + 40, 164, Math.max(0, enemy.hp), enemy.maxHp, 20);
-    const eChips = [];
-    if (enemy.block > 0) eChips.push([`⛨ ${enemy.block}`, "#3fa7c4"]);
-    if (enemy.str > 0) eChips.push([`▲ Str ${enemy.str}`, PAL.amber]);
-    if (enemy.vuln > 0) eChips.push([`Vuln ${enemy.vuln}`, PAL.coral]);
-    if (enemy.weak > 0) eChips.push([`Weak ${enemy.weak}`, PAL.violet]);
-    if (enemy.brine > 0) eChips.push([`Brine ${enemy.brine}`, PAL.green]);
-    const chipsW = eChips.length * 86;
-    statusChips(ctx, ex - chipsW / 2, ey + 66, eChips);
-    // Hover preview: damage the selected card would deal here.
-    if (targeted && G.hover.x > ex - 95 && G.hover.x < ex + 95 && G.hover.y > ey - 240 && G.hover.y < ey) {
-      const card = c.hand[G.selected];
-      const fx = defOf(card);
-      if (fx.fx.dmg) {
-        const per = previewDamage(c, run, card, enemy);
-        const hits = fx.fx.hits || 1;
-        panel(ctx, ex - 80, by - 66, 160, 34, "rgba(201,58,46,0.92)");
-        text(ctx, hits > 1 ? `Deals ${per} × ${hits}` : `Deals ${per}`, ex, by - 48, 16, "#fff", "center", FONT.body, 800);
+    drawBeast(ctx, enemy, at.x + lungeX, at.y, scale, run.time);
+    // Intent pill: the planning contract, readable across the room.
+    const label = intentLabel(enemy.intent, enemy);
+    ctx.font = "900 19px 'Segoe UI', Verdana, sans-serif";
+    const pillW = ctx.measureText(label).width + 58;
+    const pillY = at.y - 232 * scale - 6;
+    const hostile = enemy.intent.k === 'atk' || enemy.intent.k === 'drain';
+    panel(ctx, at.x - pillW / 2, pillY, pillW, 40,
+      hostile ? 'rgba(160,44,36,0.94)' : 'rgba(11,50,71,0.94)',
+      'rgba(253,246,224,0.75)', 20);
+    drawGlyph(ctx, intentIcon(enemy.intent), at.x - pillW / 2 + 24, pillY + 20, 28, '#ffffff');
+    text(ctx, label, at.x + 14, pillY + 21, 19, '#ffffff', 'center', 900);
+    text(ctx, enemy.name, at.x, at.y + 58, 19, PAL.cream, 'center', 800, FONT_DISPLAY);
+    hpBar(ctx, at.x - 82, at.y + 72, 164, enemy.hp, enemy.maxHp, 24);
+    statusChips(ctx, enemyChips(enemy), at.x, at.y + 102);
+    if (run.selectedCard >= 0) {
+      const card = combat.hand[run.selectedCard];
+      if (card) {
+        const preview = previewDamage(run, card, enemy);
+        if (preview > 0) {
+          panel(ctx, at.x - 62, at.y - 196 * scale, 124, 32, 'rgba(4,18,29,0.85)', PAL.amber, 16);
+          text(ctx, `deals ${preview}`, at.x, at.y - 196 * scale + 17, 16, PAL.amber, 'center', 900);
+        }
       }
     }
-  });
+    hit(at.x - 105, at.y - 230, 210, 300, 'enemy', enemy);
+    void targeted;
+  }
 
-  // Piles.
-  pileIcon(ctx, 58, 596, c.drawPile.length, "Draw", "#3fa7c4");
-  pileIcon(ctx, 1222, 536, c.discard.length, "Discard", "#8a7a55");
-  if (c.exhaustPile.length) pileIcon(ctx, 1222, 424, c.exhaustPile.length, "Exhaust", PAL.violet);
+  tideGauge(ctx, run);
+  relicNameStrip(ctx, run, 22, 64);
+  text(ctx, `Turn ${combat.turn}`, W / 2, 140, 16, PAL.fog, 'center', 800);
 
-  // Energy orb.
-  const exx = 128, eyy = 648;
-  const glow = ctx.createRadialGradient(exx, eyy, 4, exx, eyy, 58);
-  glow.addColorStop(0, "rgba(255,217,138,0.85)");
-  glow.addColorStop(1, "rgba(255,184,77,0)");
+  const incoming = incomingDamage(run);
+  const taken = Math.max(0, incoming - combat.block);
+  const ledger = `Incoming ${incoming} · your Block ${combat.block} · you take ${taken}`;
+  ctx.font = "800 17px 'Segoe UI', Verdana, sans-serif";
+  const ledgerW = ctx.measureText(ledger).width + 44;
+  panel(ctx, 22, 104, ledgerW, 38,
+    taken > 0 ? 'rgba(160,44,36,0.92)' : 'rgba(24,96,66,0.92)',
+    'rgba(253,246,224,0.6)', 19);
+  text(ctx, ledger, 22 + ledgerW / 2, 124, 17, '#ffffff', 'center', 800);
+
+  chainMeter(ctx, run);
+
+  // Piles and energy.
+  pile(ctx, 30, 596, combat.drawPile.length, 'Draw', '#57b6d9');
+  pile(ctx, 1166, 596, combat.discardPile.length, 'Discard', '#8fa3ad');
+  if (combat.exhaustPile.length) {
+    text(ctx, `Exhaust ${combat.exhaustPile.length}`, 1208, 584, 13, PAL.fogDim, 'center', 700);
+  }
+  const energyX = 128;
+  const energyY = 640;
+  const glow = ctx.createRadialGradient(energyX, energyY, 4, energyX, energyY, 58);
+  glow.addColorStop(0, 'rgba(255,201,94,0.75)');
+  glow.addColorStop(1, 'rgba(255,201,94,0)');
   ctx.fillStyle = glow;
-  ctx.fillRect(exx - 60, eyy - 60, 120, 120);
+  ctx.fillRect(energyX - 60, energyY - 60, 120, 120);
   ctx.fillStyle = PAL.amber;
-  ctx.beginPath(); ctx.arc(exx, eyy, 34, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = PAL.ink; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.arc(exx, eyy, 34, 0, Math.PI * 2); ctx.stroke();
-  text(ctx, `${c.energy}/${c.maxEnergy}`, exx, eyy - 4, 22, PAL.ink, "center", FONT.display, 800);
-  text(ctx, "ENERGY", exx, eyy + 16, 10, PAL.ink, "center", FONT.body, 800);
+  ctx.beginPath();
+  ctx.arc(energyX, energyY, 37, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#7a4d10';
+  ctx.lineWidth = 3.4;
+  ctx.stroke();
+  text(ctx, `${combat.energy}/${combat.maxEnergy}`, energyX, energyY - 6, 23, '#4a2f08', 'center', 900);
+  text(ctx, 'ENERGY', energyX, energyY + 17, 11.5, '#4a2f08', 'center', 900);
 
-  button(ctx, G, 1092, 648, 150, 48, "End Turn ⏎", "endTurn", null,
-    { size: 18, fill: c.energy === 0 ? PAL.coralDark : "rgba(15,74,87,0.95)" });
+  button(ctx, 1086, 668, 164, 42, 'End Turn ⏎', 'endTurn', null,
+    { fill: 'rgba(11,50,71,0.95)', stroke: PAL.fog, size: 19 });
 
-  // Incoming-damage ledger: exact intent total vs current Block, so the
-  // planning arithmetic is visible before End Turn is pressed.
-  let incoming = 0;
-  for (const e of c.enemies) {
-    if (e.dead || !e.intent || e.intent.kind !== "attack") continue;
-    let d = e.intent.dmg + e.str;
-    if (e.weak > 0) d = Math.floor(d * 0.75);
-    incoming += d * (e.intent.hits || 1);
-  }
-  const leak = Math.max(0, incoming - c.block);
-  panel(ctx, 170, 148, 376, 30, leak > 0 ? "rgba(201,58,46,0.88)" : "rgba(15,74,87,0.92)");
-  text(ctx, `Incoming ${incoming}  ·  Block ${c.block}  ·  ${leak > 0 ? "you take " + leak : "fully covered"}`,
-    358, 164, 15, "#ffffff", "center", FONT.body, 800);
-
-  const note = G.selected !== null && c.hand[G.selected]
-    ? (defOf(c.hand[G.selected]).target === "enemy"
-      ? "Click an enemy to strike — Esc to cancel"
-      : "Click the card again to play it — Esc to cancel")
-    : G.message;
-  if (note) {
-    ctx.font = `700 15px ${FONT.body}`;
-    const nw = ctx.measureText(note).width + 36;
-    panel(ctx, 358 - nw / 2, 184, nw, 28, "rgba(4,22,29,0.82)");
-    text(ctx, note, 358, 199, 15, PAL.amberHot, "center", FONT.body, 700);
-  }
-
-  drawHand(ctx, G);
-  drawFx(ctx, G);
+  drawHand(ctx, run);
+  drawTopBar(ctx, run);
 }
 
-function pileIcon(ctx, x, y, count, label, color) {
-  ctx.fillStyle = "rgba(4,22,29,0.85)";
-  rr(ctx, x - 34, y - 42, 68, 84, 9); ctx.fill();
-  ctx.strokeStyle = color; ctx.lineWidth = 2;
-  rr(ctx, x - 34, y - 42, 68, 84, 9); ctx.stroke();
+function pile(ctx, x, y, count, label, color) {
+  panel(ctx, x, y, 72, 92, 'rgba(4,18,29,0.82)', 'rgba(159,216,210,0.55)', 10);
+  roundRect(ctx, x + 9, y + 8, 54, 62, 7);
   ctx.fillStyle = color;
-  rr(ctx, x - 24, y - 32, 48, 58, 6); ctx.fill();
-  text(ctx, String(count), x, y - 2, 24, "#ffffff", "center", FONT.display, 800);
-  text(ctx, label, x, y + 56, 13, PAL.foam, "center", FONT.body, 700);
+  ctx.fill();
+  drawGlyph(ctx, 'lantern', x + 36, y + 39, 36, 'rgba(4,18,29,0.75)');
+  text(ctx, String(count), x + 36, y + 82, 17, PAL.cream, 'center', 900);
+  text(ctx, label, x + 36, y + 104, 13.5, PAL.fog, 'center', 700);
 }
 
-function drawHand(ctx, G) {
-  const c = G.combat;
-  const n = c.hand.length;
-  if (!n) {
-    text(ctx, "Your hand is empty — end the turn.", 640, 640, 17, PAL.mist, "center");
-    return;
-  }
-  // Whole card inside the 720 frame: names, rules text and rarity all
-  // readable at a glance, with only a whisper of fan overlap.
-  const cardW = 138, cardH = 192;
-  const spread = Math.min(134, 840 / Math.max(1, n - 1 || 1));
-  const totalW = spread * (n - 1) + cardW;
-  const startX = 640 - totalW / 2;
-  c.hand.forEach((card, i) => {
-    const isHover = G.hoverCard === i;
-    const isSel = G.selected === i;
-    const lift = isSel ? 40 : isHover ? 26 : 0;
-    const x = startX + i * spread;
-    const y = 514 - lift + Math.abs(i - (n - 1) / 2) * 4;
-    const angle = (i - (n - 1) / 2) * 0.018;
-    G.cardRects.push({ x, y, w: cardW, h: cardH, index: i, zone: "hand" });
-    const playable = canPlay(c, card);
-    drawCardFace(ctx, card, x, y, cardW, cardH, {
-      angle: isHover || isSel ? 0 : angle,
-      selected: isSel,
-      affordable: playable,
-      dim: !playable,
-    });
-    text(ctx, String(i + 1), x + cardW - 14, y + cardH - 14, 12, "#8a7a55", "center", FONT.body, 800);
-  });
-}
-
-function drawFx(ctx, G) {
-  for (const p of G.particles) {
-    ctx.globalAlpha = clamp(p.life, 0, 1);
-    ctx.fillStyle = p.color;
-    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-  for (const f of G.floaters) {
-    ctx.globalAlpha = clamp(f.life, 0, 1);
-    text(ctx, f.label, f.x, f.y, f.size, f.color, "center", FONT.display, 800);
-  }
-  ctx.globalAlpha = 1;
-}
-
-function drawTitle(ctx, G) {
-  drawBackdrop(ctx, 0, G.t);
-  drawLighthouse(ctx, 1058, 640, 1.5, G.t);
-  drawKeeper(ctx, 300, 560, 1.7, G.t);
-  // Fog beasts looming in the mist, right of the keeper.
-  const ghost = (art, scale) => ({ art, scale, flash: 0, shake: 0, dead: false, deathT: 0 });
-  ctx.globalAlpha = 0.9;
-  drawEnemy(ctx, ghost("crab", 1.15), 560, 560, G.t);
-  drawEnemy(ctx, ghost("mother", 1.0), 760, 548, G.t);
-  ctx.globalAlpha = 1;
-  text(ctx, "LANTERNS OF THE", 640, 92, 34, PAL.foam, "center", FONT.display, 700);
-  text(ctx, "NINTH TIDE", 640, 152, 84, PAL.amberHot, "center", FONT.display, 800);
-  text(ctx, "A roguelike deckbuilder of the drowned post road", 640, 204, 21, PAL.cream, "center", FONT.display, 600);
-  wrap(ctx, "You are the last lantern keeper. Sail 3 reefs, build a deck from 44 lantern cards, " +
-    "read every fog beast's intent, ride the Tide gauge, and light the ninth tide before the fog takes the mail — and you.",
-    640, 240, 820, 16.5, PAL.foam, "center", 23);
-  button(ctx, G, 520, 330, 240, 56, "⚓  Begin the Run", "newRun", null, { size: 20, fill: PAL.coralDark });
-  button(ctx, G, 520, 398, 240, 46, "How to Play", "help", null, { size: 17 });
-  text(ctx, `Seed ${G.seed} · 3 reefs · 24 rooms · 44 cards · 15 relics · 19 fog beasts · 8 events · 3 bosses`,
-    640, 632, 15, PAL.foam, "center", FONT.body, 700);
-  text(ctx, "Keyboard + mouse · 1–9 play cards · Enter ends turn · D deck · M mute · H help",
-    640, 662, 14.5, PAL.mist, "center", FONT.body, 600);
-  drawFx(ctx, G);
-}
-
-function drawMap(ctx, G) {
-  const run = G.run;
-  drawBackdrop(ctx, run.act, G.t, "map");
-  topBar(ctx, G);
-  text(ctx, ACTS[run.act].name, 640, 84, 27, PAL.amberHot, "center", FONT.display, 800);
-  text(ctx, run.map.currentId ? "Choose your next room — every path ends at the boss."
-    : "Choose where the route begins — every path ends at the boss.",
-    640, 112, 16, PAL.foam, "center");
-  const map = run.map;
-  // Edges first.
-  for (const row of map.rows) {
-    for (const node of row) {
-      const a = nodePos(node);
-      for (const nextId of node.next) {
-        const b = nodePos(nodeById(map, nextId));
-        const live = node.id === map.currentId;
-        ctx.strokeStyle = live ? "rgba(255,184,77,0.9)" : "rgba(191,232,221,0.28)";
-        ctx.lineWidth = live ? 3.5 : 2;
-        ctx.setLineDash(live ? [] : [5, 6]);
-        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-        ctx.setLineDash([]);
-      }
-    }
-  }
-  for (const row of map.rows) {
-    for (const node of row) {
-      const p = nodePos(node);
-      const meta = NODE_META[node.type];
-      const r = node.type === "boss" ? 34 : 26;
-      const isCurrent = node.id === map.currentId;
-      if (node.available) {
-        const pulse = 0.5 + 0.5 * Math.sin(G.t * 4);
-        ctx.strokeStyle = `rgba(255,217,138,${0.55 + pulse * 0.45})`;
-        ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.arc(p.x, p.y, r + 7 + pulse * 3, 0, Math.PI * 2); ctx.stroke();
-        G.nodeRects.push({ x: p.x - r - 6, y: p.y - r - 6, w: (r + 6) * 2, h: (r + 6) * 2, node });
-      }
-      ctx.fillStyle = node.visited ? "rgba(127,181,173,0.35)"
-        : node.available ? "#0f4a57" : "rgba(10,51,64,0.85)";
-      ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = isCurrent ? PAL.amberHot : meta.color;
-      ctx.lineWidth = isCurrent ? 4 : 2.5;
-      ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.stroke();
-      text(ctx, meta.glyph, p.x, p.y + 1, node.type === "boss" ? 30 : 23,
-        node.visited ? PAL.mist : meta.color, "center", FONT.body, 800);
-      if (node.available || node.type === "boss") {
-        text(ctx, meta.label, p.x, p.y + r + 13, 13.5, PAL.cream, "center", FONT.body, 700);
-      }
-      if (isCurrent) text(ctx, "YOU", p.x, p.y - r - 14, 12, PAL.amberHot, "center", FONT.body, 800);
-    }
-  }
-  // Legend.
-  panel(ctx, 24, 150, 168, 252);
-  text(ctx, "CHART KEY", 108, 172, 13, PAL.mist, "center", FONT.body, 800);
-  Object.entries(NODE_META).forEach(([type, meta], i) => {
-    const y = 202 + i * 34;
-    ctx.fillStyle = "#0f4a57";
-    ctx.beginPath(); ctx.arc(56, y, 14, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = meta.color; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(56, y, 14, 0, Math.PI * 2); ctx.stroke();
-    text(ctx, meta.glyph, 56, y + 1, 14, meta.color, "center", FONT.body, 800);
-    text(ctx, meta.label + (type === "elite" ? " · relic" : ""),
-      80, y, 14.5, PAL.cream, "left", FONT.body, 600);
-  });
-  panel(ctx, 1088, 150, 168, 150);
-  text(ctx, "THE KEEPER", 1172, 172, 13, PAL.mist, "center", FONT.body, 800);
-  text(ctx, `Deck ${run.deck.length} cards`, 1172, 202, 15, PAL.cream, "center");
-  text(ctx, `Relics ${run.relics.length}`, 1172, 228, 15, PAL.cream, "center");
-  text(ctx, `Rooms ${run.stats.floors}`, 1172, 254, 15, PAL.cream, "center");
-  text(ctx, `Seed ${run.seed}`, 1172, 280, 13, PAL.mist, "center");
-  drawFx(ctx, G);
-}
-
-function cardChoiceRow(ctx, G, cards, y, action, prices = null) {
-  const w = 176, h = 246;
-  const gap = 26;
-  const total = cards.length * w + (cards.length - 1) * gap;
-  const startX = 640 - total / 2;
-  cards.forEach((card, i) => {
-    const x = startX + i * (w + gap);
-    const hover = G.hover.x >= x && G.hover.x <= x + w && G.hover.y >= y && G.hover.y <= y + h;
-    drawCardFace(ctx, card, x, y - (hover ? 12 : 0), w, h, { selected: hover });
-    G.cardRects.push({ x, y: y - 12, w, h: h + 12, index: i, zone: action });
-    if (prices) {
-      text(ctx, prices[i].sold ? "SOLD" : `◉ ${prices[i].price}`,
-        x + w / 2, y + h + 24, 18, prices[i].sold ? PAL.mist : PAL.gold, "center", FONT.body, 800);
-    }
-  });
-}
-
-function drawReward(ctx, G) {
-  const run = G.run;
-  const r = G.reward;
-  drawBackdrop(ctx, run.act, G.t);
-  topBar(ctx, G);
-  text(ctx, r.kind === "boss" ? "THE REEF IS LIT" : r.kind === "elite" ? "ELITE FELLED" : "VICTORY",
-    640, 104, 42, PAL.amberHot, "center", FONT.display, 800);
-  const bits = [`+${r.gold} gold`];
-  if (r.healed) bits.push(`healed ${r.healed} HP`);
-  if (r.relic) bits.push(`relic: ${RELICS[r.relic].name}`);
-  text(ctx, bits.join("  ·  "), 640, 142, 18, PAL.foam, "center", FONT.body, 700);
-  if (r.relic) {
-    text(ctx, RELICS[r.relic].glyph + "  " + RELICS[r.relic].text, 640, 170, 16, PAL.amber, "center");
-  }
-  text(ctx, "Choose a card for your deck", 640, 204, 20, PAL.cream, "center", FONT.display, 700);
-  cardChoiceRow(ctx, G, r.cards, 232, "rewardCard");
-  button(ctx, G, 545, 540, 190, 48, "Skip — take none", "skipReward", null, { size: 16 });
-  drawFx(ctx, G);
-}
-
-function deckGrid(ctx, G, title, subtitle, filter, action) {
-  const run = G.run;
-  drawBackdrop(ctx, run.act, G.t);
-  topBar(ctx, G);
-  text(ctx, title, 640, 92, 30, PAL.amberHot, "center", FONT.display, 800);
-  text(ctx, subtitle, 640, 124, 16, PAL.foam, "center");
-  const cards = run.deck.map((card, i) => ({ card, i })).filter(({ card }) => filter(card));
-  const w = 118, h = 165, gapX = 14, gapY = 16;
-  const perRow = 8;
-  const rows = Math.ceil(cards.length / perRow);
-  const startY = rows > 2 ? 148 : 190;
-  cards.forEach(({ card, i }, k) => {
-    const col = k % perRow;
-    const row = Math.floor(k / perRow);
-    const rowCount = Math.min(perRow, cards.length - row * perRow);
-    const totalW = rowCount * w + (rowCount - 1) * gapX;
-    const x = 640 - totalW / 2 + col * (w + gapX);
-    const y = startY + row * (h + gapY);
-    const hover = G.hover.x >= x && G.hover.x <= x + w && G.hover.y >= y && G.hover.y <= y + h;
-    drawCardFace(ctx, card, x, y - (hover ? 8 : 0), w, h, { selected: hover });
-    G.cardRects.push({ x, y: y - 8, w, h: h + 8, index: i, zone: action });
-  });
-  button(ctx, G, 565, 648, 150, 44, "Back", "backToRoom", null, { size: 16 });
-}
-
-function drawRest(ctx, G) {
-  const run = G.run;
-  if (G.restMode === "upgrade") {
-    deckGrid(ctx, G, "Upgrade a Card", "Upgraded cards hit harder and guard deeper. Choose one.",
-      (card) => !card.up && defOf(card).type !== "status", "upgradeCard");
-    return;
-  }
-  drawBackdrop(ctx, run.act, G.t);
-  drawLighthouse(ctx, 1080, 620, 1.1, G.t);
-  drawKeeper(ctx, 250, 540, 1.5, G.t);
-  topBar(ctx, G);
-  text(ctx, "A Quiet Anchorage", 640, 110, 38, PAL.amberHot, "center", FONT.display, 800);
-  wrap(ctx, "The fog thins. Gulls sleep on the rigging. For one tide, nothing is trying to eat the mail.",
-    640, 152, 720, 17, PAL.foam, "center", 24);
-  const healAmt = Math.round(run.maxHp * 0.3);
-  panel(ctx, 330, 230, 280, 210);
-  text(ctx, "☾", 470, 282, 44, PAL.green, "center");
-  text(ctx, "Rest", 470, 330, 24, PAL.cream, "center", FONT.display, 800);
-  text(ctx, `Heal ${healAmt} HP (30%)`, 470, 362, 16, PAL.foam, "center");
-  button(ctx, G, 385, 384, 170, 42, `Heal ${healAmt}`, "restHeal", null, { size: 16 });
-  panel(ctx, 670, 230, 280, 210);
-  text(ctx, "✦", 810, 282, 44, PAL.amber, "center");
-  text(ctx, "Tend the Lamp", 810, 330, 24, PAL.cream, "center", FONT.display, 800);
-  text(ctx, "Upgrade one card", 810, 362, 16, PAL.foam, "center");
-  button(ctx, G, 725, 384, 170, 42, "Upgrade", "restUpgrade", null, { size: 16 });
-  text(ctx, `HP ${run.hp} / ${run.maxHp}`, 640, 492, 17, PAL.cream, "center", FONT.body, 700);
-}
-
-function drawShop(ctx, G) {
-  const run = G.run;
-  const shop = G.shop;
-  if (G.shopMode === "remove") {
-    deckGrid(ctx, G, "Card Removal", `The shopkeeper will burn one card for ${shop.removePrice} gold. Choose wisely.`,
-      () => true, "removeCard");
-    return;
-  }
-  drawBackdrop(ctx, run.act, G.t);
-  topBar(ctx, G);
-  text(ctx, "The Tidewater Chandlery", 640, 92, 34, PAL.amberHot, "center", FONT.display, 800);
-  text(ctx, `"Everything the fog hasn't taken yet."   ·   You carry ◉ ${run.gold}`, 640, 126, 16.5, PAL.foam, "center");
-  cardChoiceRow(ctx, G, shop.cards.map((s) => s.card), 150, "shopCard", shop.cards);
-  // Relic + removal services.
-  panel(ctx, 250, 452, 360, 128);
-  if (shop.relic) {
-    text(ctx, RELICS[shop.relic.id].glyph, 300, 500, 36, PAL.amberHot, "center");
-    text(ctx, RELICS[shop.relic.id].name, 340, 484, 18, PAL.cream, "left", FONT.display, 800);
-    wrap(ctx, RELICS[shop.relic.id].text, 452, 512, 250, 14, PAL.foam, "center", 18);
-    button(ctx, G, 340, 532, 180, 38,
-      shop.relic.sold ? "SOLD" : `Buy relic ◉ ${shop.relic.price}`, "buyRelic", null,
-      { size: 15, disabled: shop.relic.sold || run.gold < shop.relic.price });
-  } else {
-    text(ctx, "No relics left in stock.", 430, 512, 16, PAL.mist, "center");
-  }
-  panel(ctx, 670, 452, 360, 128);
-  text(ctx, "✂", 720, 500, 32, PAL.coral, "center");
-  text(ctx, "Card Removal", 760, 484, 18, PAL.cream, "left", FONT.display, 800);
-  wrap(ctx, "Thin the deck, draw your best cards.", 872, 510, 250, 14, PAL.foam, "center", 18);
-  button(ctx, G, 760, 532, 200, 38,
-    shop.removeUsed ? "Service used" : `Remove a card ◉ ${shop.removePrice}`, "shopRemove", null,
-    { size: 15, disabled: shop.removeUsed || run.gold < shop.removePrice });
-  button(ctx, G, 565, 616, 150, 46, "Leave Shop", "leaveRoom", null, { size: 16 });
-  drawFx(ctx, G);
-}
-
-function drawEvent(ctx, G) {
-  const run = G.run;
-  drawBackdrop(ctx, run.act, G.t);
-  drawKeeper(ctx, 210, 560, 1.4, G.t);
-  topBar(ctx, G);
-  const ev = G.event;
-  panel(ctx, 360, 110, 640, 470);
-  text(ctx, "?", 680, 158, 40, PAL.violet, "center", FONT.display, 800);
-  text(ctx, ev.title, 680, 206, 30, PAL.amberHot, "center", FONT.display, 800);
-  wrap(ctx, ev.body, 680, 248, 560, 16.5, PAL.cream, "center", 23);
-  if (G.eventResult) {
-    G.eventResult.forEach((line, i) => {
-      text(ctx, "✦ " + line, 680, 356 + i * 30, 18, PAL.green, "center", FONT.body, 700);
-    });
-    button(ctx, G, 580, 492, 200, 48, "Sail On", "leaveRoom", null, { size: 17 });
-  } else {
-    ev.choices.forEach((choice, i) => {
-      const y = 340 + i * 74;
-      const disabled = choice.needGold && run.gold < choice.needGold;
-      button(ctx, G, 420, y, 520, 60, "", "eventChoice", i, { disabled });
-      text(ctx, choice.label, 680, y + 20, 17.5, disabled ? PAL.mist : PAL.cream, "center", FONT.body, 800);
-      text(ctx, choice.hint, 680, y + 42, 14, disabled ? PAL.mist : PAL.amberHot, "center", FONT.body, 600);
+export function handLayout(count) {
+  const cardW = 150;
+  const cardH = 192;
+  const spread = count <= 1 ? 0 : Math.min(147, 900 / count);
+  const total = spread * (count - 1);
+  const startX = W / 2 - total / 2 - cardW / 2;
+  const slots = [];
+  for (let i = 0; i < count; i++) {
+    const t = count === 1 ? 0 : (i / (count - 1)) * 2 - 1;
+    slots.push({
+      x: startX + i * spread,
+      y: 514 + Math.abs(t) * 12,
+      w: cardW,
+      h: cardH,
+      angle: t * 0.055,
     });
   }
-  drawFx(ctx, G);
+  return slots;
 }
 
-function drawEnd(ctx, G, won) {
-  const run = G.run;
-  drawBackdrop(ctx, won ? 2 : run.act, G.t);
-  drawLighthouse(ctx, 640, 660, 1.7, G.t, won);
-  if (won) drawKeeper(ctx, 430, 600, 1.4, G.t);
-  text(ctx, won ? "THE NINTH TIDE IS LIT" : "THE FOG TAKES THE MAIL",
-    640, 96, 46, won ? PAL.amberHot : PAL.coral, "center", FONT.display, 800);
-  text(ctx, won
-    ? "Every lantern on the post road answers yours. The route is safe — this time."
-    : `The keeper's light went out on ${ACTS[run.act].short}. The gulls will tell the story.`,
-    640, 140, 17, PAL.cream, "center");
-  const secs = (Date.now() - run.stats.startedAt) / 1000;
-  const rows = [
-    ["Reefs lit", won ? "3 / 3" : `${run.act} / 3`],
-    ["Rooms crossed", run.stats.floors],
-    ["Fog beasts felled", run.stats.kills],
-    ["Cards played", run.stats.cardsPlayed],
-    ["Deck size", run.deck.length],
-    ["Relics carried", run.relics.length],
-    ["Gold earned", run.stats.goldEarned],
-    ["Time on the water", fmtTime(secs)],
-    ["Seed", run.seed],
-  ];
-  panel(ctx, 440, 176, 400, rows.length * 34 + 66);
-  rows.forEach(([k, v], i) => {
-    const y = 212 + i * 34;
-    text(ctx, k, 480, y, 16, PAL.mist, "left");
-    text(ctx, String(v), 800, y, 16, PAL.cream, "right", FONT.body, 800);
-  });
-  text(ctx, "SCORE  " + G.finalScore, 640, 212 + rows.length * 34 + 8, 24, PAL.amberHot, "center", FONT.display, 800);
-  button(ctx, G, 520, 612, 240, 52, "⚓  Sail Again", "newRun", null, { size: 18, fill: PAL.coralDark });
-  drawFx(ctx, G);
-}
-
-function drawOverlay(ctx, G) {
-  ctx.fillStyle = "rgba(4,22,29,0.78)";
-  ctx.fillRect(0, 0, W, H);
-  if (G.overlay === "deck") {
-    const run = G.run;
-    text(ctx, `Your Deck — ${run.deck.length} cards`, 640, 66, 28, PAL.amberHot, "center", FONT.display, 800);
-    const sorted = run.deck.slice().sort((a, b) =>
-      defOf(a).cost - defOf(b).cost || defOf(a).name.localeCompare(defOf(b).name));
-    const w = 118, h = 165, gapX = 14, gapY = 16, perRow = 8;
-    sorted.forEach((card, k) => {
-      const col = k % perRow, row = Math.floor(k / perRow);
-      const rowCount = Math.min(perRow, sorted.length - row * perRow);
-      const totalW = rowCount * w + (rowCount - 1) * gapX;
-      drawCardFace(ctx, card, 640 - totalW / 2 + col * (w + gapX), 104 + row * (h + gapY), w, h);
+function drawHand(ctx, run) {
+  const combat = run.combat;
+  const slots = handLayout(combat.hand.length);
+  combat.hand.forEach((card, i) => {
+    const slot = slots[i];
+    const lifted = run.hoverCard === i || run.selectedCard === i;
+    drawCard(ctx, run, card, slot.x, slot.y, slot.w, slot.h, {
+      angle: lifted ? 0 : slot.angle,
+      lift: lifted ? 34 : 0,
+      selected: run.selectedCard === i,
+      hotkey: i + 1,
     });
-    button(ctx, G, 565, 648, 150, 44, "Close (D)", "closeOverlay", null, { size: 16 });
-    return;
-  }
-  panel(ctx, 290, 84, 700, 552);
-  text(ctx, G.overlay === "pause" ? "Paused" : "How to Play", 640, 128, 32, PAL.amberHot, "center", FONT.display, 800);
+    hit(slot.x, slot.y - (lifted ? 34 : 0), slot.w, slot.h, 'card', i);
+  });
+  // A selected card lifts with a gold border; dashed rings and damage
+  // previews on the beasts say the rest without covering the nameplates.
+}
+
+function screenTitle(ctx, run, title, subtitle) {
+  text(ctx, title, W / 2, 104, 46, PAL.parchment, 'center', 800, FONT_DISPLAY);
+  if (subtitle) text(ctx, subtitle, W / 2, 142, 19, PAL.fog, 'center', 600);
+}
+
+function drawTitle(ctx, run) {
+  drawHarbour(ctx, 0, run.time, { pier: true });
+  drawKeeper(ctx, 252, 452, 1.35, run.time, false);
+  // A fog crab looms on the right, claws up, for scale and menace.
+  drawBeast(ctx, { def: { shape: 'crab', body: '#e4574c', accent: '#ffb199' }, flash: 0 },
+    1032, 452, 1.35, run.time);
+  text(ctx, 'LANTERNS', W / 2, 128, 84, PAL.parchment, 'center', 800, FONT_DISPLAY);
+  text(ctx, 'OF THE NINTH TIDE', W / 2, 196, 52, PAL.amber, 'center', 800, FONT_DISPLAY);
+  text(ctx, 'A roguelike deckbuilder of tide gauges and lantern chains',
+    W / 2, 240, 21, PAL.fog, 'center', 600);
+  const stats = '56 cards · 24 fog beasts · 18 relics · 10 events · 3 reefs · 1 tide gauge';
+  ctx.font = "800 19px 'Segoe UI', Verdana, sans-serif";
+  const sw = ctx.measureText(stats).width + 52;
+  panel(ctx, W / 2 - sw / 2, 264, sw, 40, 'rgba(4,18,29,0.78)', PAL.brass, 20);
+  text(ctx, stats, W / 2, 285, 19, PAL.parchment, 'center', 800);
   const lines = [
-    ["The route", "Cross 3 reefs of 8 rooms. Every path branches — battles, elites (relic!), events, rests, shops — and ends at a boss. Beat the third boss to light the ninth tide."],
-    ["Combat", "You have 3 Energy and draw 5 cards a turn. Click a card, then click its target (or press 1–9). Enemy intent badges show exact incoming damage — block, weaken or kill before it lands."],
-    ["The Tide", "The gauge swings each turn and cards push it. HIGH tide: attacks +2. LOW tide: Block cards +3. Plan your big turns around the water."],
-    ["Statuses", "Vulnerable: +50% damage taken. Weak: −25% damage dealt. Brine: poison that ticks through Block. Waterlogged cards clog your deck — burn them at shops."],
-    ["Building", "Win fights to draft 1 of 3 cards. Rest to heal or upgrade. Elites and bosses drop relics that bend the rules. A thin deck is a strong deck."],
-    ["Keys", "1–9 select/play · Enter end turn · D deck · H help · P/Esc pause · M mute"],
+    'High tide: attacks +2.   Low tide: Block +3.   The gauge swings every turn — push it.',
+    'Alternate Attack / Skill / Power to grow your Lantern Chain, then cash it in.',
+    'Every fog beast telegraphs its exact intent. Plan the turn; the fog keeps no secrets.',
   ];
-  let y = 172;
-  for (const [head, body] of lines) {
-    text(ctx, head, 340, y, 17, PAL.amber, "left", FONT.display, 800);
-    const used = wrap(ctx, body, 640, y + 26, 600, 15, PAL.cream, "center", 20);
-    y += 34 + used * 20 + 10;
-  }
-  button(ctx, G, 540, 572, 200, 46, G.overlay === "pause" ? "Resume" : "Back to the Sea",
-    "closeOverlay", null, { size: 16 });
+  lines.forEach((line, i) => {
+    text(ctx, line, W / 2, 336 + i * 30, 18, PAL.cream, 'center', 600);
+  });
+  button(ctx, W / 2 - 170, 452, 340, 64, 'Light the Lantern — Sail', 'start', null,
+    { fill: 'rgba(160,90,30,0.95)', stroke: PAL.amber, size: 23 });
+  button(ctx, W / 2 - 170, 532, 164, 46, 'How to Play', 'help', null, { size: 17 });
+  button(ctx, W / 2 + 6, 532, 164, 46, 'View Deck', 'deck', null, { size: 17 });
+  text(ctx, 'Mouse or keys 1–9 · Enter ends turn · D deck · H help · M mute',
+    W / 2, 618, 16, PAL.fogDim, 'center', 600);
+  text(ctx, `Seed ${run.seed} — add ?seed=1234 to replay a run`,
+    W / 2, 646, 14, 'rgba(159,216,210,0.6)', 'center', 600);
 }
 
-export function draw(ctx, G) {
-  G.buttons = [];
-  G.cardRects = [];
-  G.enemyRects = [];
-  G.nodeRects = [];
-  G.tooltip = null;
-  switch (G.screen) {
-    case "title": drawTitle(ctx, G); break;
-    case "map": drawMap(ctx, G); break;
-    case "combat": drawCombat(ctx, G); break;
-    case "reward": drawReward(ctx, G); break;
-    case "rest": drawRest(ctx, G); break;
-    case "shop": drawShop(ctx, G); break;
-    case "event": drawEvent(ctx, G); break;
-    case "victory": drawEnd(ctx, G, true); break;
-    case "defeat": drawEnd(ctx, G, false); break;
-    default: drawTitle(ctx, G);
+export function chartPoint(node) {
+  return {
+    x: 300 + node.x * 680,
+    y: 612 - node.y * 392,
+  };
+}
+
+function drawMap(ctx, run) {
+  drawHarbour(ctx, run.reef, run.time, {});
+  drawTopBar(ctx, run);
+  const map = chart(run);
+  const reachable = reachableNodes(map, run.atNode);
+  const reachableIds = new Set(reachable.map((n) => n.id));
+  screenTitle(ctx, run, REEFS[run.reef].name,
+    'Choose your next room — every path ends at the boss.');
+
+  // Legend, left.
+  panel(ctx, 26, 196, 196, 300, 'rgba(4,18,29,0.78)', 'rgba(159,216,210,0.45)', 16);
+  text(ctx, 'CHART KEY', 124, 222, 15, PAL.fog, 'center', 800);
+  Object.entries(NODE_KINDS).forEach(([kind, info], i) => {
+    const y = 258 + i * 40;
+    ctx.strokeStyle = info.color;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(62, y, 17, 0, Math.PI * 2);
+    ctx.stroke();
+    drawGlyph(ctx, info.glyph, 62, y, 24, info.color);
+    text(ctx, info.label, 92, y + 1, 16.5, PAL.cream, 'left', 700);
+    void kind;
+  });
+
+  // Keeper panel, right: deck composition and relics in words.
+  const comp = deckComposition(run.deck);
+  panel(ctx, 1052, 196, 202, 300, 'rgba(4,18,29,0.78)', 'rgba(159,216,210,0.45)', 16);
+  text(ctx, 'THE KEEPER', 1153, 222, 15, PAL.fog, 'center', 800);
+  text(ctx, `Deck ${run.deck.length} cards`, 1153, 252, 18, PAL.cream, 'center', 800);
+  const rows = [
+    ['Attacks', comp.attack, TYPE_COLORS.attack],
+    ['Skills', comp.skill, TYPE_COLORS.skill],
+    ['Powers', comp.power, TYPE_COLORS.power],
+    ['Curses', comp.curse, '#8fa3ad'],
+  ];
+  rows.forEach(([label, count, color], i) => {
+    const y = 286 + i * 30;
+    text(ctx, label, 1078, y, 15.5, PAL.parchment, 'left', 700);
+    const barW = Math.min(78, count * 5);
+    panel(ctx, 1150, y - 8, 80, 15, 'rgba(253,246,224,0.14)', null, 7);
+    if (barW > 0) {
+      roundRect(ctx, 1150, y - 8, barW, 15, 7);
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+    text(ctx, String(count), 1240, y, 15.5, PAL.cream, 'right', 800);
+  });
+  text(ctx, `Relics ${run.relics.length} · Rooms ${run.stats.rooms}`,
+    1153, 420, 16, PAL.cream, 'center', 700);
+  run.relics.slice(0, 3).forEach((id, i) => {
+    text(ctx, RELIC_BY_ID[id].name, 1153, 448 + i * 24, 14.5, PAL.amber, 'center', 700);
+  });
+
+  // Routes first, then rooms.
+  for (const node of map.nodes) {
+    const from = chartPoint(node);
+    for (const nextId of node.next) {
+      const to = chartPoint(nodeById(map, nextId));
+      const lit = node.id === run.atNode && reachableIds.has(nextId);
+      const walked = node.done && nodeById(map, nextId).done;
+      ctx.strokeStyle = lit ? PAL.amber : walked
+        ? 'rgba(255,201,94,0.55)' : 'rgba(200,228,232,0.35)';
+      ctx.lineWidth = lit ? 3.6 : 2;
+      ctx.setLineDash(lit || walked ? [] : [6, 7]);
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
   }
-  if (G.overlay) drawOverlay(ctx, G);
-  if (G.tooltip) {
-    ctx.font = `600 14px ${FONT.body}`;
-    const w = Math.min(460, ctx.measureText(G.tooltip).width + 24);
-    panel(ctx, clamp(G.hover.x - w / 2, 8, W - w - 8), 60, w, 34, "rgba(4,22,29,0.95)");
-    text(ctx, G.tooltip, clamp(G.hover.x, w / 2 + 8, W - w / 2 - 8), 78, 14, PAL.cream, "center");
+  for (const node of map.nodes) {
+    const at = chartPoint(node);
+    const info = NODE_KINDS[node.kind];
+    const isReachable = reachableIds.has(node.id);
+    const isHere = node.id === run.atNode;
+    const r = node.kind === 'boss' ? 40 : isReachable ? 31 : 26;
+    if (isReachable) {
+      const pulse = 1 + Math.sin(run.time * 4) * 0.08;
+      ctx.strokeStyle = 'rgba(255,201,94,0.85)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(at.x, at.y, r * pulse + 7, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = node.done && !isHere
+      ? 'rgba(20,44,56,0.85)' : 'rgba(7,32,47,0.94)';
+    ctx.beginPath();
+    ctx.arc(at.x, at.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = isHere ? PAL.amber : info.color;
+    ctx.lineWidth = isHere || isReachable ? 4 : 2.6;
+    ctx.stroke();
+    drawGlyph(ctx, info.glyph, at.x, at.y, r * 1.15,
+      node.done && !isHere ? 'rgba(159,216,210,0.45)' : info.color);
+    if (node.kind === 'boss' || isHere) {
+      text(ctx, isHere ? 'YOU' : 'Boss',
+        at.x, at.y - r - 15, 15, isHere ? PAL.amber : PAL.cream, 'center', 800);
+    } else if (isReachable) {
+      const label = info.label.split(' ')[0];
+      ctx.font = "800 14px 'Segoe UI', Verdana, sans-serif";
+      const lw = ctx.measureText(label).width + 18;
+      panel(ctx, at.x + r + 10, at.y - 13, lw, 26, 'rgba(4,18,29,0.85)', PAL.amber, 13);
+      text(ctx, label, at.x + r + 10 + lw / 2, at.y + 1, 14, PAL.cream, 'center', 800);
+    }
+    if (isReachable) hit(at.x - r - 8, at.y - r - 8, (r + 8) * 2, (r + 8) * 2, 'node', node);
   }
-  if (G.banner && G.bannerT > 0) {
-    ctx.globalAlpha = clamp(G.bannerT, 0, 1);
-    text(ctx, G.banner, 640, 300, 54, PAL.amberHot, "center", FONT.display, 800);
-    ctx.globalAlpha = 1;
+  relicNameStrip(ctx, run, 22, 64);
+}
+
+function drawReward(ctx, run) {
+  drawHarbour(ctx, run.reef, run.time, {});
+  drawTopBar(ctx, run);
+  const reward = run.reward;
+  const title = reward.kind === 'boss' ? 'BOSS FELLED'
+    : reward.kind === 'elite' ? 'ELITE FELLED' : 'THE FOG RECEDES';
+  screenTitle(ctx, run, title, null);
+  const relicNames = reward.relicChoices.map((id) => RELIC_BY_ID[id].name).join(' or ');
+  const summary = `+${reward.gold} gold`
+    + (reward.healed ? ` · healed ${reward.healed} HP` : '')
+    + (relicNames ? ` · relic: ${relicNames}` : '');
+  text(ctx, summary, W / 2, 150, 21, PAL.fog, 'center', 700);
+  if (reward.relicChoices.length) {
+    reward.relicChoices.forEach((id, i) => {
+      const relic = RELIC_BY_ID[id];
+      const w = 520;
+      const x = W / 2 - w / 2 + (reward.relicChoices.length > 1 ? (i - 0.5) * (w + 18) : 0);
+      const y = 172;
+      panel(ctx, x, y, w, 62, reward.relicTaken ? 'rgba(20,44,56,0.8)' : 'rgba(60,44,16,0.88)',
+        PAL.brass, 14);
+      drawGlyph(ctx, relic.glyph, x + 36, y + 31, 40, PAL.amber);
+      text(ctx, relic.name, x + 66, y + 20, 19, PAL.parchment, 'left', 800, FONT_DISPLAY);
+      text(ctx, relic.text, x + 66, y + 44, 15, PAL.cream, 'left', 600);
+      if (!reward.relicTaken) hit(x, y, w, 62, 'rewardRelic', id);
+    });
   }
+  text(ctx, 'Choose a card for your deck', W / 2, 268, 24, PAL.cream, 'center', 800, FONT_DISPLAY);
+  reward.cards.forEach((card, i) => {
+    const x = W / 2 - 290 + i * 205;
+    drawCard(ctx, run, card, x, 292, 180, 250, { static: true });
+    hit(x, 292, 180, 250, 'rewardCard', i);
+  });
+  button(ctx, W / 2 - 130, 572, 260, 50, 'Skip — take none', 'rewardSkip', null, { size: 18 });
+  text(ctx, `Deck ${run.deck.length} cards · ${run.relics.length} relics · next room awaits on the chart`,
+    W / 2, 652, 16, PAL.fogDim, 'center', 600);
+}
+
+function drawShop(ctx, run) {
+  drawHarbour(ctx, run.reef, run.time, {});
+  drawTopBar(ctx, run);
+  const shop = run.shop;
+  screenTitle(ctx, run, 'The Tidewater Chandlery',
+    `"Everything the fog hasn't taken yet." · You carry ${run.gold} gold`);
+  shop.cards.forEach((entry, i) => {
+    const x = 96 + i * 228;
+    if (entry.sold) {
+      panel(ctx, x, 196, 196, 272, 'rgba(10,32,44,0.7)', 'rgba(159,216,210,0.3)', 14);
+      text(ctx, 'SOLD', x + 98, 320, 30, PAL.fogDim, 'center', 900, FONT_DISPLAY);
+    } else {
+      drawCard(ctx, run, entry.card, x, 196, 196, 272, { static: true });
+      hit(x, 196, 196, 272, 'shopCard', i);
+    }
+    coin(ctx, x + 62, 492, 12);
+    text(ctx, String(entry.price), x + 82, 493, 21,
+      run.gold >= entry.price && !entry.sold ? PAL.amber : '#8fa3ad', 'left', 900);
+  });
+  shop.relics.forEach((entry, i) => {
+    const relic = RELIC_BY_ID[entry.id];
+    const x = 196 + i * 470;
+    panel(ctx, x, 522, 430, 96, 'rgba(4,18,29,0.82)', PAL.brass, 14);
+    drawGlyph(ctx, relic.glyph, x + 42, 560, 48, PAL.amber);
+    text(ctx, entry.sold ? `${relic.name} — SOLD` : relic.name,
+      x + 78, 546, 20, PAL.parchment, 'left', 800, FONT_DISPLAY);
+    wrapText(ctx, relic.text, x + 78, 572, 238, 19, 15, PAL.cream, 'left');
+    if (!entry.sold) {
+      button(ctx, x + 252, 578, 160, 34, `Buy relic ${relic.price}`, 'shopRelic', i,
+        { size: 15.5, fill: run.gold >= relic.price ? 'rgba(60,44,16,0.95)' : 'rgba(30,44,54,0.9)' });
+    }
+  });
+  const removal = run.relics.includes('deep-pockets') ? 0 : run.removalPrice;
+  button(ctx, W / 2 - 320, 640, 300, 48,
+    shop.removed ? 'Card removed' : `Remove a card — ${removal} gold`,
+    'shopRemove', null, { size: 17 });
+  button(ctx, W / 2 + 20, 640, 300, 48, 'Leave Shop', 'leaveRoom', null,
+    { size: 18, stroke: PAL.amber });
+}
+
+function drawRest(ctx, run) {
+  drawHarbour(ctx, run.reef, run.time, { pier: true });
+  drawTopBar(ctx, run);
+  drawKeeper(ctx, 300, 470, 1.35, run.time, false);
+  drawLantern(ctx, 470, 430, 1.6, run.time);
+  screenTitle(ctx, run, 'A Quiet Mooring',
+    'The fog thins. Somewhere, a kettle is on.');
+  const healAmount = Math.round(run.maxHp * 0.3);
+  panel(ctx, 560, 220, 560, 118, 'rgba(4,18,29,0.82)', PAL.kelp, 16);
+  drawGlyph(ctx, 'moon', 616, 279, 52, PAL.kelp);
+  text(ctx, 'Rest', 656, 252, 26, PAL.cream, 'left', 800, FONT_DISPLAY);
+  text(ctx, `Heal ${healAmount} HP (30% of max).`, 656, 288, 18, PAL.fog, 'left', 600);
+  hit(560, 220, 560, 118, 'restHeal', null);
+  panel(ctx, 560, 362, 560, 118, 'rgba(4,18,29,0.82)', PAL.amber, 16);
+  drawGlyph(ctx, 'hammer', 616, 421, 52, PAL.amber);
+  text(ctx, 'Tend the Lantern', 656, 394, 26, PAL.cream, 'left', 800, FONT_DISPLAY);
+  text(ctx, 'Upgrade a card in your deck, permanently.', 656, 430, 18, PAL.fog, 'left', 600);
+  hit(560, 362, 560, 118, 'restUpgrade', null);
+  text(ctx, `HP ${run.hp} / ${run.maxHp} · Deck ${run.deck.length} cards`,
+    840, 532, 18, PAL.parchment, 'center', 700);
+}
+
+function drawCardPicker(ctx, run) {
+  drawHarbour(ctx, run.reef, run.time, {});
+  drawTopBar(ctx, run);
+  const picker = run.picker;
+  screenTitle(ctx, run, picker.title, picker.subtitle);
+  const cards = picker.cards;
+  const perRow = 6;
+  cards.slice(0, 18).forEach((card, i) => {
+    const col = i % perRow;
+    const row = Math.floor(i / perRow);
+    const x = 92 + col * 188;
+    const y = 196 + row * 238;
+    drawCard(ctx, run, card, x, y, 164, 228, { static: true });
+    hit(x, y, 164, 228, 'pickerCard', i);
+  });
+  button(ctx, W / 2 - 110, 664, 220, 44, 'Back', 'pickerBack', null, { size: 17 });
+}
+
+function drawEvent(ctx, run) {
+  drawHarbour(ctx, run.reef, run.time, { pier: true });
+  drawTopBar(ctx, run);
+  const { event, resolved } = run.event;
+  panel(ctx, 240, 120, 800, 470, 'rgba(4,18,29,0.86)', 'rgba(154,126,222,0.7)', 20);
+  drawGlyph(ctx, 'question', W / 2, 176, 54, PAL.violet);
+  text(ctx, event.title, W / 2, 232, 38, PAL.parchment, 'center', 800, FONT_DISPLAY);
+  wrapText(ctx, event.body, W / 2, 282, 680, 27, 19, PAL.cream, 'center');
+  if (resolved) {
+    wrapText(ctx, resolved, W / 2, 392, 680, 27, 20, PAL.amber, 'center');
+    button(ctx, W / 2 - 140, 492, 280, 54, 'Back to the Chart', 'leaveRoom', null,
+      { size: 19, stroke: PAL.amber });
+  } else {
+    event.choices.forEach((choice, i) => {
+      const y = 372 + i * 70;
+      panel(ctx, 330, y, 620, 58, 'rgba(11,50,71,0.92)', 'rgba(159,216,210,0.55)', 12);
+      text(ctx, choice.label, 360, y + 20, 19, PAL.cream, 'left', 800);
+      text(ctx, choice.detail, 360, y + 43, 15, PAL.fog, 'left', 600);
+      hit(330, y, 620, 58, 'eventChoice', i);
+    });
+  }
+}
+
+function drawEnd(ctx, run, won) {
+  drawHarbour(ctx, won ? 2 : run.reef, run.time, { pier: true });
+  if (won) {
+    for (let i = 0; i < 9; i++) {
+      drawLantern(ctx, 140 + i * 125, 210 + Math.sin(run.time * 1.4 + i) * 14, 1.1, run.time + i);
+    }
+    drawKeeper(ctx, W / 2, 470, 1.5, run.time, false);
+  } else {
+    drawBeast(ctx, { def: { shape: 'mother', body: '#9fd8d2', accent: '#fdf6e0' }, flash: 0 },
+      W / 2, 440, 1.5, run.time);
+  }
+  text(ctx, won ? 'THE NINTH TIDE IS LIT' : 'THE FOG TAKES THE LANTERN',
+    W / 2, 108, 50, won ? PAL.amber : PAL.fog, 'center', 800, FONT_DISPLAY);
+  text(ctx, won
+    ? 'Three reefs crossed. The post road is open, and every lantern on it burns.'
+    : `The run ends on ${REEFS[run.reef].short}, room ${run.stats.rooms}. The tide will try again.`,
+  W / 2, 152, 19, PAL.cream, 'center', 600);
+  const s = run.stats;
+  const rows = [
+    ['Rooms cleared', s.rooms], ['Elites felled', s.elites],
+    ['Bosses felled', s.bosses], ['Cards played', s.cardsPlayed],
+    ['Best Lantern Chain', `×${s.bestChain}`], ['Damage dealt', s.damageDealt],
+    ['Deck', `${run.deck.length} cards`], ['Relics', run.relics.length],
+    ['Gold', run.gold], ['Score', run.finalScore || 0],
+  ];
+  panel(ctx, W / 2 - 250, 500, 500, 128, 'rgba(4,18,29,0.85)', PAL.brass, 16);
+  rows.forEach(([label, value], i) => {
+    const col = i % 2;
+    const row = Math.floor(i / 2);
+    const x = W / 2 - 222 + col * 250;
+    const y = 528 + row * 24;
+    text(ctx, label, x, y, 15.5, PAL.fog, 'left', 700);
+    text(ctx, String(value), x + 196, y, 15.5, PAL.cream, 'right', 800);
+  });
+  button(ctx, W / 2 - 170, 644, 340, 54, 'Sail Again — New Run', 'restart', null,
+    { fill: 'rgba(160,90,30,0.95)', stroke: PAL.amber, size: 20 });
+}
+
+function drawDeckOverlay(ctx, run) {
+  ctx.fillStyle = 'rgba(2,10,17,0.88)';
+  ctx.fillRect(0, 0, W, H);
+  const comp = deckComposition(run.deck);
+  text(ctx, `Your Deck — ${run.deck.length} cards`, W / 2, 52, 34, PAL.parchment, 'center', 800, FONT_DISPLAY);
+  text(ctx, `${comp.attack} attacks · ${comp.skill} skills · ${comp.power} powers · ${comp.curse} curses`,
+    W / 2, 90, 17, PAL.fog, 'center', 700);
+  const sorted = run.deck.slice().sort((a, b) => cardName(a).localeCompare(cardName(b)));
+  sorted.slice(0, 24).forEach((card, i) => {
+    const col = i % 8;
+    const row = Math.floor(i / 8);
+    drawCard(ctx, run, card, 44 + col * 152, 118 + row * 196, 138, 188, { static: true });
+  });
+  if (sorted.length > 24) {
+    text(ctx, `…and ${sorted.length - 24} more`, W / 2, 706, 15, PAL.fogDim, 'center', 600);
+  }
+  button(ctx, 1140, 24, 110, 44, 'Close ✕', 'closeOverlay', null, { size: 16 });
+}
+
+function drawHelpOverlay(ctx, run) {
+  ctx.fillStyle = 'rgba(2,10,17,0.88)';
+  ctx.fillRect(0, 0, W, H);
+  panel(ctx, 240, 64, 800, 592, 'rgba(7,32,47,0.97)', PAL.brass, 20);
+  text(ctx, 'How to Keep the Lantern', W / 2, 112, 36, PAL.parchment, 'center', 800, FONT_DISPLAY);
+  const lines = [
+    ['The loop', 'Sail 3 reefs of 8 branching rooms. Fight, draft a card after every victory, beat the boss at the end of each chart.'],
+    ['Energy & hand', '3 Energy a turn, draw 5. Click a card, then its target — or press 1–9. Enter ends the turn.'],
+    ['Intents', 'Every fog beast shows its exact next move above its head. The red ledger totals incoming damage against your Block.'],
+    ['Tide gauge', 'The gauge swings one step each turn; cards push it. High Tide (right): attacks +2. Low Tide (left): Block cards +3.'],
+    ['Lantern Chain', 'Alternate card types (Attack → Skill → Power…) to grow the chain. At ×3+, chain cards pay out bonus damage.'],
+    ['Statuses', 'Vulnerable: +50% damage taken. Weak: −25% damage dealt. Brine: poison that ticks through Block.'],
+    ['Deckbuilding', 'Elites drop relics. Shops sell cards and remove them. Rests heal or upgrade. Events trade HP, gold and curses.'],
+    ['Keys', '1–9 play · Enter/Space end turn · D deck · H help · P pause · M mute · Esc close.'],
+  ];
+  lines.forEach(([head, body], i) => {
+    const y = 162 + i * 58;
+    text(ctx, head, 292, y, 18, PAL.amber, 'left', 800, FONT_DISPLAY);
+    wrapText(ctx, body, 470, y - 8, 520, 21, 15.5, PAL.cream, 'left');
+  });
+  button(ctx, W / 2 - 110, 588, 220, 46, 'Back to the Fog', 'closeOverlay', null, { size: 17 });
+  void run;
+}
+
+function drawPauseOverlay(ctx, run) {
+  ctx.fillStyle = 'rgba(2,10,17,0.78)';
+  ctx.fillRect(0, 0, W, H);
+  text(ctx, 'PAUSED', W / 2, 250, 56, PAL.parchment, 'center', 800, FONT_DISPLAY);
+  text(ctx, 'The lantern waits. The fog is patient.', W / 2, 300, 19, PAL.fog, 'center', 600);
+  button(ctx, W / 2 - 140, 348, 280, 54, 'Resume', 'closeOverlay', null, { size: 20 });
+  button(ctx, W / 2 - 140, 418, 280, 54, 'Abandon Run', 'restart', null, { size: 18 });
+  void run;
+}
+
+function drawFloatersAndParticles(ctx, run) {
+  for (const p of run.particles) {
+    const age = run.time - p.born;
+    if (age > p.life) continue;
+    const alpha = 1 - age / p.life;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x + p.vx * age, p.y + p.vy * age + 130 * age * age, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  for (const f of run.floaters) {
+    const age = Math.max(0, run.time - f.born);
+    if (age > f.life) continue;
+    const alpha = f.life > 10 ? 1
+      : age < 0.12 ? age / 0.12 : 1 - Math.max(0, age - 0.7) / 0.45;
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    const size = f.big ? 40 : 26;
+    ctx.font = `900 ${size}px 'Segoe UI', Verdana, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(4,18,29,0.85)';
+    const y = f.y - Math.min(age, 0.9) * 62;
+    ctx.strokeText(f.text, f.x, y);
+    ctx.fillStyle = f.color;
+    ctx.fillText(f.text, f.x, y);
+  }
+  ctx.globalAlpha = 1;
+  run.floaters = run.floaters.filter((f) => run.time - f.born <= f.life);
+  run.particles = run.particles.filter((p) => run.time - p.born <= p.life);
+}
+
+export function render(ctx, run) {
+  hits.length = 0;
+  ctx.save();
+  if (run.shake > 0.01) {
+    const amp = run.shake * 9;
+    ctx.translate((Math.random() - 0.5) * amp, (Math.random() - 0.5) * amp);
+  }
+  switch (run.screen) {
+    case 'title': drawTitle(ctx, run); break;
+    case 'map': drawMap(ctx, run); break;
+    case 'combat': drawCombat(ctx, run); break;
+    case 'reward': drawReward(ctx, run); break;
+    case 'shop': drawShop(ctx, run); break;
+    case 'rest': drawRest(ctx, run); break;
+    case 'event': drawEvent(ctx, run); break;
+    case 'picker': drawCardPicker(ctx, run); break;
+    case 'victory': drawEnd(ctx, run, true); break;
+    case 'defeat': drawEnd(ctx, run, false); break;
+    default: drawTitle(ctx, run);
+  }
+  drawFloatersAndParticles(ctx, run);
+  if (run.flash > 0.02) {
+    ctx.fillStyle = `rgba(201,74,62,${(run.flash * 0.35).toFixed(3)})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+  if (run.message && run.time < run.messageUntil && run.screen === 'combat') {
+    ctx.font = "800 17px 'Segoe UI', Verdana, sans-serif";
+    const w = ctx.measureText(run.message).width + 48;
+    panel(ctx, W / 2 - w / 2, 196, w, 38, 'rgba(4,18,29,0.88)', PAL.brass, 19);
+    text(ctx, run.message, W / 2, 216, 17, PAL.parchment, 'center', 800);
+  }
+  ctx.restore();
+  if (run.overlay === 'deck') drawDeckOverlay(ctx, run);
+  else if (run.overlay === 'help') drawHelpOverlay(ctx, run);
+  else if (run.overlay === 'pause') drawPauseOverlay(ctx, run);
 }

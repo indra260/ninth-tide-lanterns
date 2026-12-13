@@ -1,73 +1,102 @@
-// Lanterns of the Ninth Tide — shared constants and the visual token set.
-// Palette: deep-sea teal night, amber lantern light, coral danger, cream cards.
+// config.js — the visual tokens and the three reefs of the drowned post road.
+// One palette, named once, used by every screen so the game reads as one
+// place: deep harbour water, parchment cards, lantern amber, fog teal.
+
 export const W = 1280;
 export const H = 720;
 
 export const PAL = {
-  abyss: "#06222b",
-  deep: "#0a3340",
-  sea: "#0f4a57",
-  foam: "#bfe8dd",
-  mist: "#7fb5ad",
-  amber: "#ffb84d",
-  amberHot: "#ffd98a",
-  coral: "#ff6b57",
-  coralDark: "#c93a2e",
-  cream: "#fdf3d8",
-  creamDim: "#e8d9b0",
-  ink: "#17303a",
-  violet: "#8b7fd4",
-  green: "#5fd68a",
-  gold: "#f5c542",
-  panel: "rgba(6,34,43,0.82)",
-  panelEdge: "rgba(191,232,221,0.35)",
+  abyss: '#04121d',
+  deep: '#07202f',
+  sea: '#0b3247',
+  seaLit: '#14506b',
+  fog: '#9fd8d2',
+  fogDim: '#5f9a9c',
+  parchment: '#f3e3bd',
+  parchmentDim: '#e2cd9c',
+  ink: '#22303a',
+  amber: '#ffc95e',
+  amberDeep: '#e89b3c',
+  coral: '#ef6a5a',
+  coralDeep: '#c94a3e',
+  kelp: '#53c98a',
+  kelpDeep: '#2f9e68',
+  violet: '#9a7ede',
+  sky: '#57b6d9',
+  cream: '#fdf6e0',
+  brass: '#caa15a',
 };
 
-export const FONT = {
-  display: "Georgia, 'Times New Roman', serif",
-  body: "'Segoe UI', system-ui, sans-serif",
+export const TYPE_COLORS = {
+  attack: '#e4574c',
+  skill: '#3f9db8',
+  power: '#8a6fd6',
+  curse: '#5b6670',
 };
 
-export const ACTS = [
-  { name: "Reef I — The Drowned Post Road", short: "The Drowned Post Road", sky: ["#0a3340", "#06222b"], accent: "#ffb84d" },
-  { name: "Reef II — The Bellwreck Shallows", short: "The Bellwreck Shallows", sky: ["#123a4a", "#081e33"], accent: "#8b7fd4" },
-  { name: "Reef III — Where the Ninth Tide Turns", short: "Where the Ninth Tide Turns", sky: ["#2a1e3f", "#0b1026"], accent: "#ff6b57" },
+export const RARITY_COLORS = {
+  starter: '#8fa3ad',
+  common: '#cbbd93',
+  uncommon: '#53c98a',
+  rare: '#ffc95e',
+  curse: '#5b6670',
+};
+
+export const REEFS = [
+  {
+    name: 'Reef I — The Drowned Post Road',
+    short: 'The Drowned Post Road',
+    boss: 'mother-of-fog',
+    hpScale: 0.88,
+    dmgScale: 0,
+    sky: ['#0a2e42', '#06202f', '#04121d'],
+    accent: '#ffc95e',
+  },
+  {
+    name: 'Reef II — The Sunken Bell Foundry',
+    short: 'The Sunken Bell Foundry',
+    boss: 'foundry-leviathan',
+    hpScale: 1.2,
+    dmgScale: 1,
+    sky: ['#12303c', '#0a2430', '#05161d'],
+    accent: '#ef9a5a',
+  },
+  {
+    name: 'Reef III — Where the Ninth Tide Breaks',
+    short: 'Where the Ninth Tide Breaks',
+    boss: 'ninth-tide-warden',
+    hpScale: 1.45,
+    dmgScale: 2,
+    sky: ['#1a2c4a', '#0c1e38', '#050f1d'],
+    accent: '#9fd8ff',
+  },
 ];
 
-export const NODE_META = {
-  battle: { label: "Battle", glyph: "⚔", color: "#ff8a75" },
-  elite: { label: "Elite", glyph: "♞", color: "#ffb84d" },
-  event: { label: "Event", glyph: "?", color: "#8b7fd4" },
-  rest: { label: "Rest", glyph: "☾", color: "#5fd68a" },
-  shop: { label: "Shop", glyph: "◉", color: "#f5c542" },
-  boss: { label: "Boss", glyph: "♛", color: "#ff6b57" },
+export const NODE_KINDS = {
+  battle: { label: 'Battle', glyph: 'swords', color: '#ef6a5a' },
+  elite: { label: 'Elite · relic', glyph: 'lantern', color: '#ffc95e' },
+  event: { label: 'Event', glyph: 'question', color: '#9a7ede' },
+  rest: { label: 'Rest', glyph: 'moon', color: '#53c98a' },
+  shop: { label: 'Shop', glyph: 'coin', color: '#e8c85a' },
+  boss: { label: 'Boss', glyph: 'crown', color: '#ef6a5a' },
 };
 
-export const RARITY_COLOR = {
-  starter: "#9db8b2",
-  common: "#bfe8dd",
-  uncommon: "#5fd68a",
-  rare: "#ffb84d",
-};
+export const TIDE_MIN = -3;
+export const TIDE_MAX = 3;
+export const HIGH_TIDE_AT = 2;
+export const LOW_TIDE_AT = -2;
 
-export const TYPE_COLOR = {
-  attack: "#ff6b57",
-  skill: "#3fa7c4",
-  power: "#8b7fd4",
-};
-
-export const PLAYER = {
-  maxHp: 72,
-  energy: 3,
-  draw: 5,
-  startGold: 99,
-};
-
-export function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
-export function lerp(a, b, t) { return a + (b - a) * t; }
-export function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
-export function fmtTime(sec) {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  return m + ":" + String(s).padStart(2, "0");
+export function tideName(tide) {
+  if (tide >= HIGH_TIDE_AT) return 'HIGH TIDE';
+  if (tide <= LOW_TIDE_AT) return 'LOW TIDE';
+  return 'SLACK WATER';
 }
+
+export function tideBlurb(tide) {
+  if (tide >= HIGH_TIDE_AT) return 'attacks +2';
+  if (tide <= LOW_TIDE_AT) return 'Block cards +3';
+  return 'the gauge is turning';
+}
+
+export const FONT_DISPLAY = "Georgia, 'Times New Roman', serif";
+export const FONT_BODY = "'Segoe UI', Verdana, Geneva, sans-serif";

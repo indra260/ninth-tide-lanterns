@@ -1,412 +1,330 @@
-// Lanterns of the Ninth Tide — state, loop and screen flow.
-// Rules live in combat.js / run.js; pixels live in render.js / art.js.
-import { W, H, PAL } from "./config.js";
-import { seedFromUrl, shotFromUrl } from "./random.js";
-import { newRun, enterNode, combatReward, afterBoss, applyEventChoice, heal, gainRelic, runScore } from "./run.js";
-import { startCombat, playCard, endTurn, canPlay } from "./combat.js";
-import { defOf } from "./cards.js";
-import { RELICS } from "./relics.js";
-import { draw } from "./render.js";
-import { attachInput } from "./input.js";
-import { setupShot } from "./shots.js";
-import { initAudio, toggleMute, sfx, updateMusic } from "./audio.js";
+// main.js — state, the loop, and screen flow. Screens: title, chart (map),
+// combat, reward, shop, rest, event, card picker, victory, defeat. The
+// rules live in combat.js/run.js; this file only routes intentions.
 
-const canvas = document.getElementById("game");
-canvas.width = W;
-canvas.height = H;
-const ctx = canvas.getContext("2d");
-const statusEl = document.getElementById("status");
+import { W, H } from './config.js';
+import { seedFromUrl, shotFromUrl } from './random.js';
+import { newRun, chart, say, makeReward, makeShop, makeEvent, applyEventFx, heal, gainGold, scoreRun } from './run.js';
+import { startCombat, playCard, endTurn, canPlay, needsTarget, aliveEnemies } from './combat.js';
+import { cardDef, cardName } from './cards.js';
+import { RELIC_BY_ID } from './relics.js';
+import { render } from './render.js';
+import { attachInput } from './input.js';
+import { applyShot } from './shots.js';
+import { sfx, setMuted, startMusic } from './audio.js';
 
-const G = {
-  screen: "title",
-  seed: seedFromUrl(),
-  run: null,
-  combat: null,
-  combatKind: "battle",
-  reward: null,
-  shop: null,
-  shopMode: "browse",
-  event: null,
-  eventResult: null,
-  restMode: "menu",
-  overlay: null,
-  selected: null,
-  hover: { x: -100, y: -100 },
-  hoverCard: null,
-  drag: null,
-  buttons: [], cardRects: [], enemyRects: [], nodeRects: [],
-  floaters: [], particles: [],
-  t: 0, frozen: false,
-  message: "",
-  banner: "", bannerT: 0,
-  playerFlash: 0,
-  muted: false,
-  finalScore: 0,
-  pending: null, pendingT: 0,
-  tooltip: null,
-};
-G.run = newRun(G.seed);
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
 
-function say(msg) { if (statusEl) statusEl.textContent = msg; }
+let run = newRun(seedFromUrl());
+const shot = shotFromUrl();
+if (shot) applyShot(run, shot);
+window.__ninthTide = () => run;
 
-function banner(label) { G.banner = label; G.bannerT = 1.6; }
-
-function floater(label, x, y, color = PAL.amberHot, size = 26) {
-  G.floaters.push({ label, x, y, life: 1.1, size, color });
-}
-function burst(x, y, color, n = 14) {
-  for (let i = 0; i < n; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const v = 40 + Math.random() * 130;
-    G.particles.push({
-      x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 40,
-      r: 2 + Math.random() * 3.5, life: 0.5 + Math.random() * 0.5, color,
-    });
-  }
-}
-function enemyPos(enemy) {
-  const idx = G.combat ? G.combat.enemies.indexOf(enemy) : -1;
-  const rect = G.enemyRects.find((r) => r.index === idx);
-  return rect ? { x: rect.cx, y: rect.cy } : { x: 905, y: 390 };
-}
-
-// Translate combat rule events into floaters, particles and sound.
-function presentEvents(events) {
-  for (const ev of events) {
-    if (ev.type === "dmg") {
-      const p = ev.target === "player" ? { x: 238, y: 360 } : enemyPos(ev.target);
-      if (ev.amount > 0) {
-        floater("-" + ev.amount, p.x, p.y - 30, ev.target === "player" ? PAL.coral : PAL.amberHot, ev.amount >= 14 ? 38 : 28);
-        burst(p.x, p.y, ev.target === "player" ? PAL.coral : PAL.amber, ev.amount >= 14 ? 22 : 12);
-        if (ev.target === "player") { G.playerFlash = 1; sfx.hurt(); }
-        else sfx.hit(ev.amount >= 14);
-      } else if (ev.blocked > 0) {
-        floater("Blocked", p.x, p.y - 30, "#3fa7c4", 20);
-        sfx.block();
-      }
-    } else if (ev.type === "block") {
-      const p = ev.target === "player" ? { x: 238, y: 360 } : enemyPos(ev.target);
-      floater("⛨ +" + ev.amount, p.x, p.y - 56, "#3fa7c4", 20);
-      sfx.block();
-    } else if (ev.type === "heal" && ev.amount > 0) {
-      const p = ev.target === "player" ? { x: 238, y: 360 } : enemyPos(ev.target);
-      floater("+" + ev.amount + " HP", p.x, p.y - 56, PAL.green, 20);
-      sfx.heal();
-    } else if (ev.type === "status") {
-      const p = ev.target === "player" ? { x: 238, y: 360 } : enemyPos(ev.target);
-      floater(ev.label, p.x, p.y - 84, PAL.violet, 17);
-    } else if (ev.type === "death") {
-      const p = enemyPos(ev.target);
-      burst(p.x, p.y, PAL.foam, 30);
-      floater("Felled!", p.x, p.y - 60, PAL.foam, 24);
-      sfx.foghorn();
-    } else if (ev.type === "play") {
-      sfx.cardPlay();
-    } else if (ev.type === "draw") {
-      sfx.cardDraw();
-    } else if (ev.type === "tide") {
-      sfx.tide();
-    } else if (ev.type === "soggy") {
-      floater("Waterlogged ×" + ev.count, 640, 430, "#3fa7c4", 20);
-    } else if (ev.type === "newTurn") {
-      banner("Turn " + ev.turn);
-      sfx.turn();
-    }
-  }
-}
-
-function startRun(seed) {
-  G.seed = seed;
-  G.run = newRun(seed);
-  G.combat = null;
-  G.selected = null;
-  G.overlay = null;
-  G.screen = "map";
-  G.message = "";
-  say("New run. Choose your first room on the chart.");
-}
-
-function goToNode(node) {
-  const dest = enterNode(G.run, node);
-  G.selected = null;
-  G.message = "";
-  if (dest.screen === "combat") {
-    G.combatKind = dest.kind;
-    const { combat, events } = startCombat(G.run, G.run.combatRng, dest.kind);
-    G.combat = combat;
-    G.screen = "combat";
-    presentEvents(events.filter((e) => e.type !== "draw"));
-    banner(dest.kind === "boss" ? "⚠ " + combat.enemies[0].name
-      : dest.kind === "elite" ? "Elite — " + combat.enemies[0].name
-      : combat.enemies.map((e) => e.name).join(" & "));
+function enterNode(node) {
+  node.done = true;
+  run.atNode = node.id;
+  run.stats.rooms++;
+  run.selectedCard = -1;
+  if (node.kind === 'battle' || node.kind === 'elite' || node.kind === 'boss') {
+    run.stats.battles++;
+    if (node.kind === 'elite') run.stats.elites++;
+    if (node.kind === 'boss') run.stats.bosses++;
+    startCombat(run, node.kind);
     sfx.foghorn();
-    say("Combat: " + combat.enemies.map((e) => e.name).join(", "));
-  } else if (dest.screen === "event") {
-    G.event = dest.event;
-    G.eventResult = null;
-    G.screen = "event";
-  } else if (dest.screen === "shop") {
-    G.shop = dest.stock;
-    G.shopMode = "browse";
-    G.screen = "shop";
-  } else if (dest.screen === "rest") {
-    G.restMode = "menu";
-    G.screen = "rest";
+    const names = run.combat.enemies.map((e) => e.name).join(' and ');
+    say(run, node.kind === 'boss' ? `${names} rises from the fog!`
+      : `${names} block${run.combat.enemies.length > 1 ? '' : 's'} the post road!`, 3);
+  } else if (node.kind === 'shop') {
+    run.shop = makeShop(run);
+    run.screen = 'shop';
+    sfx.coin();
+  } else if (node.kind === 'rest') {
+    run.screen = 'rest';
+  } else if (node.kind === 'event') {
+    run.event = makeEvent(run);
+    run.screen = 'event';
   }
 }
 
-function finishCombatIfOver() {
-  const c = G.combat;
-  if (!c || !c.over || G.pending) return;
-  if (c.won) {
-    banner("VICTORY");
-    sfx.victory();
-    G.pending = "reward";
-    G.pendingT = 1.0;
-  } else {
-    banner("THE LIGHT GOES OUT");
-    sfx.defeat();
-    G.pending = "defeat";
-    G.pendingT = 1.2;
-  }
+function afterCombatWon() {
+  const kind = run.combat.kind;
+  run.reward = makeReward(run, kind);
+  gainGold(run, run.reward.gold);
+  // The keeper mends a little after every fight; the Second Wick mends more.
+  run.reward.healed = heal(run, 3 + (run.relics.includes('second-wick') ? 4 : 0));
+  run.combat = null;
+  run.screen = 'reward';
+  sfx.victory();
 }
 
-function tryPlay(handIndex, targetIndex) {
-  const c = G.combat;
-  const card = c.hand[handIndex];
-  if (!card) return;
-  if (!canPlay(c, card)) {
-    G.message = defOf(card).cost < 0 ? "Waterlogged cards cannot be played."
-      : "Not enough Energy for " + defOf(card).name + ".";
-    return;
-  }
-  const { ok, events } = playCard(c, G.run, G.run.combatRng, handIndex, targetIndex ?? 0);
-  if (ok) {
-    G.selected = null;
-    G.message = "";
-    presentEvents(events);
-    finishCombatIfOver();
-  }
-}
-
-function selectOrPlay(handIndex) {
-  const c = G.combat;
-  const card = c.hand[handIndex];
-  if (!card) return;
-  const def = defOf(card);
-  if (def.target === "enemy" && c.enemies.filter((e) => !e.dead).length > 1) {
-    if (G.selected === handIndex) { G.selected = null; return; }
-    if (!canPlay(c, card)) { tryPlay(handIndex, 0); return; }
-    G.selected = handIndex;
-    sfx.click();
-    return;
-  }
-  const firstAlive = c.enemies.findIndex((e) => !e.dead);
-  tryPlay(handIndex, firstAlive);
-}
-
-const handlers = {
-  onFirstGesture() { initAudio(); },
-  onAction(action, data) {
-    sfx.click();
-    const run = G.run;
-    switch (action) {
-      case "newRun": startRun((Math.random() * 0xffffffff) >>> 0); break;
-      case "help": G.overlay = "help"; break;
-      case "mute": G.muted = toggleMute(); break;
-      case "deck": G.overlay = G.overlay === "deck" ? null : "deck"; break;
-      case "closeOverlay": G.overlay = null; break;
-      case "endTurn": {
-        if (G.screen !== "combat" || G.combat.over) break;
-        G.selected = null;
-        presentEvents(endTurn(G.combat, run, run.combatRng));
-        finishCombatIfOver();
-        break;
-      }
-      case "skipReward": leaveReward(); break;
-      case "restHeal": {
-        const healed = heal(run, Math.round(run.maxHp * 0.3));
-        floater("+" + healed + " HP", 640, 300, PAL.green, 30);
-        sfx.heal();
-        G.screen = "map";
-        break;
-      }
-      case "restUpgrade": G.restMode = "upgrade"; break;
-      case "backToRoom":
-        if (G.screen === "rest") G.restMode = "menu";
-        if (G.screen === "shop") G.shopMode = "browse";
-        break;
-      case "buyRelic": {
-        const r = G.shop.relic;
-        if (r && !r.sold && run.gold >= r.price) {
-          run.gold -= r.price;
-          r.sold = true;
-          gainRelic(run, r.id);
-          banner(RELICS[r.id].name);
-          sfx.relic();
-        }
-        break;
-      }
-      case "shopRemove": G.shopMode = "remove"; break;
-      case "leaveRoom": G.screen = "map"; break;
-      case "eventChoice": {
-        const choice = G.event.choices[data];
-        G.eventResult = applyEventChoice(run, choice);
-        sfx.relic();
-        break;
-      }
-    }
-  },
-  onCard(zone, index) {
-    const run = G.run;
-    if (zone === "hand" && G.screen === "combat" && !G.overlay) {
-      selectOrPlay(index);
-    } else if (zone === "rewardCard" && G.screen === "reward") {
-      const card = G.reward.cards[index];
-      if (card) {
-        run.deck.push(card);
-        banner(defOf(card).name + " added");
-        sfx.relic();
-      }
-      leaveReward();
-    } else if (zone === "shopCard" && G.screen === "shop") {
-      const item = G.shop.cards[index];
-      if (item && !item.sold && run.gold >= item.price) {
-        run.gold -= item.price;
-        item.sold = true;
-        run.deck.push(item.card);
-        banner(defOf(item.card).name + " bought");
-        sfx.gold();
-      } else if (item && !item.sold) {
-        banner("Not enough gold");
-      }
-    } else if (zone === "upgradeCard" && G.screen === "rest") {
-      const card = run.deck[index];
-      if (card && !card.up) {
-        card.up = true;
-        banner(defOf(card).name + "+");
-        sfx.relic();
-        G.screen = "map";
-      }
-    } else if (zone === "removeCard" && G.screen === "shop") {
-      if (run.gold >= G.shop.removePrice && run.deck.length > 5) {
-        run.gold -= G.shop.removePrice;
-        const [gone] = run.deck.splice(index, 1);
-        G.shop.removeUsed = true;
-        G.shopMode = "browse";
-        banner(defOf(gone).name + " burned");
-        sfx.gold();
-      }
-    }
-  },
-  onEnemy(index) {
-    if (G.selected !== null) tryPlay(G.selected, index);
-  },
-  onDragPlay(handIndex, enemyIndex) {
-    const c = G.combat;
-    const card = c.hand[handIndex];
-    if (!card) return;
-    if (defOf(card).target === "enemy" && enemyIndex === null) {
-      G.selected = handIndex;
-      return;
-    }
-    tryPlay(handIndex, enemyIndex ?? c.enemies.findIndex((e) => !e.dead));
-  },
-  onNode(node) { goToNode(node); },
-  onEmptyClick() { G.selected = null; },
-  onKey(key) {
-    if (key === "m" || key === "M") { G.muted = toggleMute(); return; }
-    if (key === "h" || key === "H") { G.overlay = G.overlay === "help" ? null : "help"; return; }
-    if (key === "d" || key === "D") { if (G.screen !== "title") G.overlay = G.overlay === "deck" ? null : "deck"; return; }
-    if (key === "p" || key === "P") { G.overlay = G.overlay === "pause" ? null : "pause"; return; }
-    if (key === "Escape") {
-      if (G.overlay) G.overlay = null;
-      else if (G.selected !== null) G.selected = null;
-      else G.overlay = "pause";
-      return;
-    }
-    if (G.overlay) return;
-    if (key === "Enter" || key === " ") {
-      if (G.screen === "title") startRun(G.seed);
-      else if (G.screen === "combat" && !G.combat.over) {
-        G.selected = null;
-        presentEvents(endTurn(G.combat, G.run, G.run.combatRng));
-        finishCombatIfOver();
-      }
-      return;
-    }
-    if (G.screen === "combat" && /^[1-9]$/.test(key)) {
-      selectOrPlay(Number(key) - 1);
-    }
-  },
-};
-
-function leaveReward() {
-  const kind = G.reward ? G.reward.kind : "battle";
-  G.reward = null;
-  if (kind === "boss") {
-    const next = afterBoss(G.run);
-    if (next === "victory") {
-      G.finalScore = runScore(G.run);
-      G.screen = "victory";
+function leaveRoom() {
+  run.shop = null;
+  run.event = null;
+  run.picker = null;
+  const node = chart(run).nodes.find((n) => n.id === run.atNode);
+  if (node && node.kind === 'boss') {
+    if (run.reef >= 2) {
+      run.finalScore = scoreRun(run, true);
+      run.screen = 'victory';
       sfx.victory();
       return;
     }
-    banner("A new reef rises from the fog");
-    sfx.foghorn();
+    run.reef++;
+    run.atNode = null;
+    const healed = heal(run, Math.round(run.maxHp * 0.5));
+    say(run, `A new reef. The keeper mends ${healed} HP and sails on.`, 4);
   }
-  G.screen = "map";
+  run.screen = 'map';
 }
 
-attachInput(canvas, G, handlers);
+function finishReward() {
+  run.reward = null;
+  leaveRoom();
+}
 
-const shot = shotFromUrl();
-if (shot) setupShot(G, shot, G.seed);
+function openPicker(title, subtitle, cards, onPick) {
+  run.picker = { title, subtitle, cards, onPick, backTo: run.screen };
+  run.screen = 'picker';
+}
 
-// Debug/playtest handle (also handy for curious keepers in the console).
-window.__ninthTide = { G, startRun, goToNode, handlers };
+const handlers = {
+  anyGesture() {
+    startMusic();
+  },
+
+  cardClicked(index) {
+    const combat = run.combat;
+    if (!combat || combat.over) return;
+    const card = combat.hand[index];
+    if (!card) return;
+    if (!canPlay(run, card)) {
+      sfx.error();
+      const fx = cardDef(card);
+      say(run, fx.type === 'curse'
+        ? 'Waterlogged. It cannot be played — only endured or removed.'
+        : `Not enough Energy for ${cardName(card)}.`, 2.2);
+      return;
+    }
+    if (needsTarget(card) && aliveEnemies(combat).length > 1) {
+      if (run.selectedCard === index) run.selectedCard = -1;
+      else {
+        run.selectedCard = index;
+        sfx.select();
+      }
+      return;
+    }
+    playAndResolve(index, aliveEnemies(combat)[0]);
+  },
+
+  action(action, data) {
+    switch (action) {
+      case 'start':
+        run.screen = 'map';
+        sfx.foghorn();
+        say(run, 'Choose your first room on the chart.', 3);
+        break;
+      case 'restart': {
+        // Mutate in place: input closures hold this exact object.
+        const muted = run.muted;
+        Object.assign(run, newRun((Math.random() * 0xffffffff) >>> 0));
+        run.muted = muted;
+        run.screen = 'map';
+        break;
+      }
+      case 'mute':
+        run.muted = !run.muted;
+        setMuted(run.muted);
+        break;
+      case 'help':
+        run.overlay = run.overlay === 'help' ? null : 'help';
+        break;
+      case 'deck':
+        run.overlay = run.overlay === 'deck' ? null : 'deck';
+        break;
+      case 'closeOverlay':
+        run.overlay = null;
+        break;
+      case 'node':
+        enterNode(data);
+        break;
+      case 'enemy':
+        if (run.selectedCard >= 0) playAndResolve(run.selectedCard, data);
+        break;
+      case 'card':
+        handlers.cardClicked(data);
+        break;
+      case 'endTurn':
+        if (run.combat && !run.combat.over) {
+          const hpBefore = run.hp;
+          endTurn(run);
+          if (run.hp < hpBefore) sfx.hurt();
+          else sfx.turn();
+          resolveCombatEnd();
+        }
+        break;
+      case 'rewardCard': {
+        const card = run.reward.cards[data];
+        run.deck.push(card);
+        sfx.card();
+        say(run, `${cardName(card)} joins your deck (${run.deck.length} cards).`, 2.6);
+        finishReward();
+        break;
+      }
+      case 'rewardSkip':
+        finishReward();
+        break;
+      case 'rewardRelic':
+        if (!run.reward.relicTaken) {
+          run.relics.push(data);
+          run.reward.relicTaken = true;
+          sfx.relic();
+          say(run, `${RELIC_BY_ID[data].name} — ${RELIC_BY_ID[data].text}`, 3.4);
+        }
+        break;
+      case 'shopCard': {
+        const entry = run.shop.cards[data];
+        if (entry.sold) break;
+        if (run.gold < entry.price) { sfx.error(); break; }
+        run.gold -= entry.price;
+        entry.sold = true;
+        run.deck.push(entry.card);
+        sfx.coin();
+        break;
+      }
+      case 'shopRelic': {
+        const entry = run.shop.relics[data];
+        const relic = RELIC_BY_ID[entry.id];
+        if (entry.sold || run.gold < relic.price) { sfx.error(); break; }
+        run.gold -= relic.price;
+        entry.sold = true;
+        run.relics.push(entry.id);
+        sfx.relic();
+        break;
+      }
+      case 'shopRemove': {
+        const price = run.relics.includes('deep-pockets') ? 0 : run.removalPrice;
+        if (run.shop.removed || run.gold < price) { sfx.error(); break; }
+        openPicker('Remove a Card', 'Thin the deck. Draw your best cards more often.',
+          run.deck.slice(), (card) => {
+            const idx = run.deck.indexOf(card);
+            if (idx >= 0) run.deck.splice(idx, 1);
+            run.gold -= price;
+            run.removalPrice += 25;
+            run.shop.removed = true;
+            run.screen = 'shop';
+            sfx.coin();
+          });
+        break;
+      }
+      case 'restHeal': {
+        const healed = heal(run, Math.round(run.maxHp * 0.3));
+        say(run, `Rested. Healed ${healed} HP.`, 3);
+        if (run.relics.includes('wet-map')) {
+          openPicker('Waterproof Map', 'The map also lets you upgrade a card, free.',
+            run.deck.filter((c) => !c.up), (card) => {
+              card.up = true;
+              leaveRoom();
+            });
+        } else leaveRoom();
+        break;
+      }
+      case 'restUpgrade':
+        openPicker('Tend the Lantern', 'Choose a card to upgrade permanently.',
+          run.deck.filter((c) => !c.up), (card) => {
+            card.up = true;
+            sfx.relic();
+            leaveRoom();
+          });
+        break;
+      case 'pickerCard': {
+        const card = run.picker.cards[data];
+        const onPick = run.picker.onPick;
+        run.picker = null;
+        onPick(card);
+        break;
+      }
+      case 'pickerBack':
+        run.screen = run.picker.backTo;
+        run.picker = null;
+        break;
+      case 'eventChoice': {
+        const choice = run.event.event.choices[data];
+        const notes = applyEventFx(run, choice.fx);
+        if (notes === null) {
+          sfx.error();
+          say(run, 'You cannot afford that.', 2.2);
+          break;
+        }
+        run.event.resolved = notes.length
+          ? `${choice.label}: ${notes.join(' · ')}.`
+          : `${choice.label}. The fog keeps its counsel.`;
+        if (run.hp <= 0) {
+          run.finalScore = scoreRun(run, false);
+          run.screen = 'defeat';
+          sfx.defeat();
+        } else sfx.coin();
+        break;
+      }
+      case 'leaveRoom':
+        leaveRoom();
+        break;
+      default:
+        break;
+    }
+  },
+};
+
+function playAndResolve(index, target) {
+  const card = run.combat.hand[index];
+  const def = cardDef(card);
+  const hpBefore = run.hp;
+  if (playCard(run, index, target)) {
+    if (def.type === 'attack') sfx.attack();
+    else if (def.type === 'power') sfx.relic();
+    else sfx.card();
+    if (run.hp < hpBefore) sfx.hurt();
+    resolveCombatEnd();
+  }
+}
+
+function resolveCombatEnd() {
+  const combat = run.combat;
+  if (!combat) return;
+  if (run.hp <= 0) {
+    run.finalScore = scoreRun(run, false);
+    run.screen = 'defeat';
+    sfx.defeat();
+    return;
+  }
+  if (combat.over && combat.won) {
+    // A beat to savour the last floater, then the reward screen.
+    setTimeout(() => {
+      if (run.combat === combat) afterCombatWon();
+    }, 650);
+  }
+}
+
+attachInput(canvas, run, handlers);
 
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  if (!G.frozen && !G.overlay) {
-    G.t += dt;
-    for (const f of G.floaters) { f.y -= dt * 44; f.life -= dt * 0.85; }
-    G.floaters = G.floaters.filter((f) => f.life > 0);
-    for (const p of G.particles) {
-      p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt; p.life -= dt;
-    }
-    G.particles = G.particles.filter((p) => p.life > 0);
-    if (G.bannerT > 0) G.bannerT -= dt * 0.7;
-    if (G.playerFlash > 0) G.playerFlash = Math.max(0, G.playerFlash - dt * 3);
-    if (G.combat) {
-      for (const e of G.combat.enemies) {
-        if (e.flash > 0) e.flash = Math.max(0, e.flash - dt * 3.2);
-        if (e.shake > 0) e.shake = Math.max(0, e.shake - dt * 2.6);
-        if (e.dead) e.deathT += dt;
+  if (run.overlay !== 'pause') {
+    run.time += dt;
+    run.shake = Math.max(0, run.shake - dt * 2.6);
+    run.flash = Math.max(0, run.flash - dt * 1.8);
+    if (run.combat) {
+      for (const enemy of run.combat.enemies) {
+        enemy.flash = Math.max(0, enemy.flash - dt * 5);
+        enemy.lunge = Math.max(0, enemy.lunge - dt * 2.4);
       }
     }
-    if (G.pending) {
-      G.pendingT -= dt;
-      if (G.pendingT <= 0) {
-        const pending = G.pending;
-        G.pending = null;
-        if (pending === "reward") {
-          G.reward = combatReward(G.run, G.combatKind);
-          G.screen = "reward";
-          if (G.reward.relic) sfx.relic();
-          sfx.gold();
-        } else if (pending === "defeat") {
-          G.finalScore = runScore(G.run);
-          G.screen = "defeat";
-        }
-      }
-    }
-    updateMusic(dt, G.screen !== "title");
   }
-  draw(ctx, G);
+  ctx.clearRect(0, 0, W, H);
+  render(ctx, run);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-say("Lanterns of the Ninth Tide. Press Enter or click Begin the Run.");
+canvas.focus();
