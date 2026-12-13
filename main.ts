@@ -29,7 +29,7 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 // The entry in one line, printed so a local run names what it handed in.
-const ENTRY = 'Lanterns of the Ninth Tide: 35 cards, 16 fog beasts, 12 relics, 3 reefs, one swinging tide';
+const ENTRY = 'Lanterns of the Ninth Tide: 44 cards, 19 fog beasts, 15 relics, 8 events, 3 reefs, one swinging tide';
 console.log(`handing in ${ENTRY} -> ${out}`);
 
 mkdirSync(out, { recursive: true });

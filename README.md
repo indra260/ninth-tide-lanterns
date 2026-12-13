@@ -1,4 +1,4 @@
-# Lanterns of the Ninth Tide — 35 cards, 16 fog beasts, 12 relics, 3 reefs, 1 tide gauge
+# Lanterns of the Ninth Tide — 44 cards, 19 fog beasts, 15 relics, 8 events, 3 reefs, 1 tide gauge
 
 [![best-roguelike-deckbuilder-game-20261212-1600](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600.svg)](https://make.fun/c/best-roguelike-deckbuilder-game-20261212-1600)
 [![rank](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600/indra260/ninth-tide-lanterns/rank.svg)](https://make.fun/c/best-roguelike-deckbuilder-game-20261212-1600)
@@ -27,19 +27,21 @@ hit harder; low tide makes Block cards guard deeper.
   exhaust piles with live counts, reshuffles, card rewards (draft 1 of 3 or
   skip), upgrades at rests, a shop that sells cards and relics and burns
   cards out of your deck for gold.
-- **35 original lantern cards** — 15 attacks, 14 skills, 6 powers across
+- **44 original lantern cards** — 19 attacks, 17 skills, 8 powers across
   starter / common / uncommon / rare, every one upgradeable, from the humble
-  Lantern Strike to The Ninth Lantern itself. Fog beasts clog your deck with
-  unplayable **Waterlogged** cards.
-- **Enemies with readable intents** — 16 canvas-drawn fog beasts (Fog Crabs,
-  Drowned Postmen, the Bellwreck Choir, Mother of Fog…) telegraph exact
+  Lantern Strike to The Ninth Wave itself. A tidewright set (Spring Tide,
+  Counterweight, Mooring Chain…) plans around the gauge; fog beasts clog
+  your deck with unplayable **Waterlogged** cards.
+- **Enemies with readable intents** — 19 canvas-drawn fog beasts (Fog Crabs,
+  Lantern Eels, the Toll Ghost, Mother of Fog…) telegraph exact
   damage numbers (`⚔ 4 × 2`) before they strike, alongside Block, buff,
-  debuff, heal and soggy intents. Vulnerable, Weak, Brine (poison through
-  Block) and Strength all interact.
+  debuff, heal and soggy intents — and an **incoming-damage ledger** totals
+  them against your Block before you end the turn. Vulnerable, Weak, Brine
+  (poison through Block) and Strength all interact.
 - **A branching map that ends the run** — each reef chart forks through
   battle / elite (guaranteed relic) / event / rest / shop nodes to a boss;
-  beat all three bosses to light the ninth tide. Six written events trade
-  HP, gold, cards and relics. **12 relics** bend the rules (keep Block
+  beat all three bosses to light the ninth tide. Eight written events trade
+  HP, gold, cards and relics. **15 relics** bend the rules (keep Block
   between turns, draw on every third card, enemies start Vulnerable…).
 - **Feel** — floating damage numbers, hit flash and shake, particles,
   hover damage previews on targeted enemies, a rotating lighthouse beam,
@@ -55,11 +57,11 @@ One clear job per file under `game/src/`:
 
 - `config.js` — palette, the three reefs, node/rarity/type tokens
 - `random.js` — seeded RNG streams so runs and screenshots reproduce
-- `cards.js` — the 35-card catalogue, upgrades, reward drafting
-- `enemies.js` — 16 fog beasts, encounters, telegraphed intents
-- `relics.js` — 12 relics and their hooks
+- `cards.js` — the 44-card catalogue, upgrades, reward drafting
+- `enemies.js` — 19 fog beasts, encounters, telegraphed intents
+- `relics.js` — 15 relics and their hooks
 - `mapgen.js` — branching 8-floor reef charts with guaranteed routes
-- `events.js` — six shoreline events with real trades
+- `events.js` — eight shoreline events with real trades
 - `combat.js` — pure turn rules: energy, piles, tide, statuses, enemy phase
 - `run.js` — run state: rooms, rewards, shop stock, boss progression
 - `art.js` — canvas-drawn keeper, fog beasts, lighthouse, card glyphs
