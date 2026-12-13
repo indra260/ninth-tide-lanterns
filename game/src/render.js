@@ -95,8 +95,8 @@ export function drawCardFace(ctx, card, x, y, w, h, opts = {}) {
     text(ctx, String(def.cost), x + 17 * scale, y + 18 * scale, 19 * scale, PAL.ink, "center", FONT.display, 800);
   }
 
-  text(ctx, cardName(card), x + w / 2 + 8 * scale, y + 17 * scale,
-    Math.min(16, 15 * scale) * (cardName(card).length > 17 ? 0.82 : 1),
+  text(ctx, cardName(card), x + w / 2 + 15 * scale, y + 17 * scale,
+    Math.min(15, 14.5 * scale) * (cardName(card).length > 15 ? 0.8 : 1),
     PAL.ink, "center", FONT.display, 800);
   text(ctx, def.type.toUpperCase() + (card.up ? " · UPGRADED" : ""), x + w / 2, y + 43 * scale,
     11 * scale, "#ffffff", "center", FONT.body, 800);
@@ -195,7 +195,7 @@ function drawCombat(ctx, G) {
   text(ctx, `Turn ${c.turn}`, 640, 140, 15, PAL.mist, "center", FONT.body, 700);
 
   // Keeper.
-  const kx = 238, ky = 478;
+  const kx = 238, ky = 455;
   drawKeeper(ctx, kx, ky, 1.25, G.t, G.playerFlash);
   text(ctx, "The Lantern Keeper", kx, ky + 26, 16, PAL.cream, "center", FONT.display, 700);
   hpBar(ctx, kx - 82, ky + 40, 164, run.hp, run.maxHp, 20);
@@ -213,7 +213,7 @@ function drawCombat(ctx, G) {
   const startX = 905 - spacing * (alive.length - 1) / 2;
   alive.forEach((enemy, i) => {
     const ex = startX + i * spacing;
-    const ey = 478;
+    const ey = 455;
     G.enemyRects.push({ x: ex - 95, y: ey - 235 * enemy.scale, w: 190, h: 245 * enemy.scale, index: i, cx: ex, cy: ey - 90 });
     const targeted = G.selected !== null && !enemy.dead &&
       defOf(c.hand[G.selected] || { defId: "strike" }).target === "enemy";
@@ -283,13 +283,30 @@ function drawCombat(ctx, G) {
   button(ctx, G, 1092, 648, 150, 48, "End Turn ⏎", "endTurn", null,
     { size: 18, fill: c.energy === 0 ? PAL.coralDark : "rgba(15,74,87,0.95)" });
 
-  if (G.selected !== null && c.hand[G.selected]) {
-    const def = defOf(c.hand[G.selected]);
-    text(ctx, def.target === "enemy" ? "Click an enemy to strike — Esc to cancel"
-      : "Click the card again to play it — Esc to cancel",
-      640, 492, 16, PAL.amberHot, "center", FONT.body, 700);
-  } else if (G.message) {
-    text(ctx, G.message, 640, 484, 16, PAL.foam, "center", FONT.body, 600);
+  // Incoming-damage ledger: exact intent total vs current Block, so the
+  // planning arithmetic is visible before End Turn is pressed.
+  let incoming = 0;
+  for (const e of c.enemies) {
+    if (e.dead || !e.intent || e.intent.kind !== "attack") continue;
+    let d = e.intent.dmg + e.str;
+    if (e.weak > 0) d = Math.floor(d * 0.75);
+    incoming += d * (e.intent.hits || 1);
+  }
+  const leak = Math.max(0, incoming - c.block);
+  panel(ctx, 170, 148, 376, 30, leak > 0 ? "rgba(201,58,46,0.88)" : "rgba(15,74,87,0.92)");
+  text(ctx, `Incoming ${incoming}  ·  Block ${c.block}  ·  ${leak > 0 ? "you take " + leak : "fully covered"}`,
+    358, 164, 15, "#ffffff", "center", FONT.body, 800);
+
+  const note = G.selected !== null && c.hand[G.selected]
+    ? (defOf(c.hand[G.selected]).target === "enemy"
+      ? "Click an enemy to strike — Esc to cancel"
+      : "Click the card again to play it — Esc to cancel")
+    : G.message;
+  if (note) {
+    ctx.font = `700 15px ${FONT.body}`;
+    const nw = ctx.measureText(note).width + 36;
+    panel(ctx, 358 - nw / 2, 184, nw, 28, "rgba(4,22,29,0.82)");
+    text(ctx, note, 358, 199, 15, PAL.amberHot, "center", FONT.body, 700);
   }
 
   drawHand(ctx, G);
@@ -314,17 +331,19 @@ function drawHand(ctx, G) {
     text(ctx, "Your hand is empty — end the turn.", 640, 640, 17, PAL.mist, "center");
     return;
   }
-  const cardW = 142, cardH = 198;
-  const spread = Math.min(130, 820 / Math.max(1, n - 1 || 1));
+  // Whole card inside the 720 frame: names, rules text and rarity all
+  // readable at a glance, with only a whisper of fan overlap.
+  const cardW = 138, cardH = 192;
+  const spread = Math.min(134, 840 / Math.max(1, n - 1 || 1));
   const totalW = spread * (n - 1) + cardW;
   const startX = 640 - totalW / 2;
   c.hand.forEach((card, i) => {
     const isHover = G.hoverCard === i;
     const isSel = G.selected === i;
-    const lift = isSel ? 44 : isHover ? 30 : 0;
+    const lift = isSel ? 40 : isHover ? 26 : 0;
     const x = startX + i * spread;
-    const y = 540 - lift + Math.abs(i - (n - 1) / 2) * 7;
-    const angle = (i - (n - 1) / 2) * 0.035;
+    const y = 514 - lift + Math.abs(i - (n - 1) / 2) * 4;
+    const angle = (i - (n - 1) / 2) * 0.018;
     G.cardRects.push({ x, y, w: cardW, h: cardH, index: i, zone: "hand" });
     const playable = canPlay(c, card);
     drawCardFace(ctx, card, x, y, cardW, cardH, {
@@ -364,12 +383,12 @@ function drawTitle(ctx, G) {
   text(ctx, "LANTERNS OF THE", 640, 92, 34, PAL.foam, "center", FONT.display, 700);
   text(ctx, "NINTH TIDE", 640, 152, 84, PAL.amberHot, "center", FONT.display, 800);
   text(ctx, "A roguelike deckbuilder of the drowned post road", 640, 204, 21, PAL.cream, "center", FONT.display, 600);
-  wrap(ctx, "You are the last lantern keeper. Sail 3 reefs, build a deck from 35 lantern cards, " +
+  wrap(ctx, "You are the last lantern keeper. Sail 3 reefs, build a deck from 44 lantern cards, " +
     "read every fog beast's intent, ride the Tide gauge, and light the ninth tide before the fog takes the mail — and you.",
     640, 240, 820, 16.5, PAL.foam, "center", 23);
   button(ctx, G, 520, 330, 240, 56, "⚓  Begin the Run", "newRun", null, { size: 20, fill: PAL.coralDark });
   button(ctx, G, 520, 398, 240, 46, "How to Play", "help", null, { size: 17 });
-  text(ctx, `Seed ${G.seed} · 3 reefs · 24 rooms · 35 cards · 12 relics · 16 fog beasts · 3 bosses`,
+  text(ctx, `Seed ${G.seed} · 3 reefs · 24 rooms · 44 cards · 15 relics · 19 fog beasts · 8 events · 3 bosses`,
     640, 632, 15, PAL.foam, "center", FONT.body, 700);
   text(ctx, "Keyboard + mouse · 1–9 play cards · Enter ends turn · D deck · M mute · H help",
     640, 662, 14.5, PAL.mist, "center", FONT.body, 600);
@@ -567,7 +586,7 @@ function drawShop(ctx, G) {
   panel(ctx, 670, 452, 360, 128);
   text(ctx, "✂", 720, 500, 32, PAL.coral, "center");
   text(ctx, "Card Removal", 760, 484, 18, PAL.cream, "left", FONT.display, 800);
-  wrap(ctx, "A thinner deck draws its best cards more often.", 872, 512, 250, 14, PAL.foam, "center", 18);
+  wrap(ctx, "Thin the deck, draw your best cards.", 872, 510, 250, 14, PAL.foam, "center", 18);
   button(ctx, G, 760, 532, 200, 38,
     shop.removeUsed ? "Service used" : `Remove a card ◉ ${shop.removePrice}`, "shopRemove", null,
     { size: 15, disabled: shop.removeUsed || run.gold < shop.removePrice });

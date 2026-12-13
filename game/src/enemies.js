@@ -37,6 +37,15 @@ export const ENEMIES = {
   fog_leviathan: { name: "Fog Leviathan", hp: [80, 92], art: "leviathan", scale: 1.3, moves: [
     { kind: "attack", dmg: 13, hits: 2, w: 2 }, { kind: "soggy", count: 2, w: 1 },
     { kind: "attack", dmg: 21, w: 2 } ] },
+  lantern_eel: { name: "Lantern Eel", hp: [28, 34], art: "leviathan", scale: 0.85, moves: [
+    { kind: "attack", dmg: 4, hits: 3, w: 2 }, { kind: "debuff", vuln: 1, w: 1 },
+    { kind: "attack", dmg: 10, w: 2 } ] },
+  toll_ghost: { name: "The Toll Ghost", hp: [42, 50], art: "wraith", scale: 1.08, moves: [
+    { kind: "attack", dmg: 9, w: 2 }, { kind: "soggy", count: 1, w: 1 },
+    { kind: "buff", str: 2, w: 1 }, { kind: "block", amt: 11, w: 1 } ] },
+  reef_heron: { name: "Reef Heron", hp: [54, 64], art: "gulls", scale: 1.12, moves: [
+    { kind: "attack", dmg: 8, hits: 2, w: 2 }, { kind: "debuff", weak: 1, vuln: 1, w: 1 },
+    { kind: "heal", amt: 7, w: 1 } ] },
   // Elites
   harbourmaster: { name: "The Harbourmaster", hp: [78, 88], art: "master", scale: 1.2, elite: true, moves: [
     { kind: "attack", dmg: 12, w: 3 }, { kind: "buff", str: 2, w: 1 },
@@ -59,11 +68,11 @@ export const ENEMIES = {
 
 const ENCOUNTERS = [
   // Reef I
-  [ ["fog_crab"], ["kelp_hound", "fog_crab"], ["drowned_postman"], ["buoy_wraith", "kelp_hound"], ["fog_crab", "fog_crab"] ],
+  [ ["fog_crab"], ["kelp_hound", "fog_crab"], ["drowned_postman"], ["buoy_wraith", "kelp_hound"], ["fog_crab", "fog_crab"], ["lantern_eel"], ["lantern_eel", "kelp_hound"] ],
   // Reef II
-  [ ["bell_diver"], ["salt_witch", "gull_swarm"], ["reef_maw"], ["bell_diver", "gull_swarm"], ["salt_witch", "salt_witch"] ],
+  [ ["bell_diver"], ["salt_witch", "gull_swarm"], ["reef_maw"], ["bell_diver", "gull_swarm"], ["salt_witch", "salt_witch"], ["toll_ghost"], ["toll_ghost", "gull_swarm"] ],
   // Reef III
-  [ ["tide_colossus"], ["ninth_keeper", "gull_swarm"], ["fog_leviathan"], ["tide_colossus", "salt_witch"], ["ninth_keeper", "ninth_keeper"] ],
+  [ ["tide_colossus"], ["ninth_keeper", "gull_swarm"], ["fog_leviathan"], ["tide_colossus", "salt_witch"], ["ninth_keeper", "ninth_keeper"], ["reef_heron", "lantern_eel"], ["reef_heron", "toll_ghost"] ],
 ];
 
 const ELITES = [["harbourmaster"], ["bellwreck_choir"], ["harbourmaster", "gull_swarm"]];

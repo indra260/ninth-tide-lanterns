@@ -1,4 +1,4 @@
-// The lantern-keeper's deck: 34 original cards.
+// The lantern-keeper's deck: 44 playable cards plus Waterlogged.
 // fx keys: dmg, hits, block, draw, energy, vuln, weak, brine (poison),
 // str, heal, tide (shift the gauge), selfDmg, exhaust, all (hits every foe),
 // power {kind, amt} for lasting effects. `up` overrides fx when upgraded.
@@ -109,6 +109,38 @@ export const CARDS = {
   last_post: { name: "The Last Post", cost: 1, type: "skill", rarity: "rare", target: "self",
     fx: { heal: 10, draw: 2, exhaust: true }, up: { heal: 14, draw: 2, exhaust: true },
     art: "letter", text: "Heal {heal} HP. Draw {draw} cards. Exhaust." },
+
+  // ---- tidewright set: cards that plan around the gauge ----
+  mooring_chain: { name: "Mooring Chain", cost: 1, type: "attack", rarity: "common", target: "enemy",
+    fx: { dmg: 5, vuln: 1, tide: -1 }, up: { dmg: 7, vuln: 2, tide: -1 }, art: "hook",
+    text: "Deal {dmg} damage. Apply {vuln} Vulnerable. Lower the Tide by 1." },
+  bell_rope: { name: "Pull the Bell Rope", cost: 1, type: "attack", rarity: "common", target: "enemy",
+    fx: { dmg: 6, draw: 1 }, up: { dmg: 9, draw: 1 }, art: "bell",
+    text: "Deal {dmg} damage. Draw {draw} card." },
+  salt_crust: { name: "Salt Crust", cost: 1, type: "skill", rarity: "common", target: "self",
+    fx: { block: 9 }, up: { block: 13 }, art: "salt",
+    text: "Gain {block} Block." },
+  spring_tide: { name: "Spring Tide", cost: 2, type: "attack", rarity: "uncommon", target: "enemy",
+    fx: { dmg: 10, tide: 2 }, up: { dmg: 14, tide: 2 }, art: "wave",
+    text: "Deal {dmg} damage. Raise the Tide by 2." },
+  counterweight: { name: "Counterweight", cost: 1, type: "skill", rarity: "uncommon", target: "self",
+    fx: { block: 6, tide: -2 }, up: { block: 9, tide: -2 }, art: "door",
+    text: "Gain {block} Block. Lower the Tide by 2." },
+  fog_lanterns: { name: "Ring of Fog Lanterns", cost: 1, type: "power", rarity: "uncommon", target: "self",
+    fx: { power: { kind: "thorns", amt: 2 }, block: 4 },
+    up: { power: { kind: "thorns", amt: 3 }, block: 6 }, art: "twin",
+    text: "Gain {block} Block. Attackers take {power} damage." },
+  dead_reckoning: { name: "Dead Reckoning", cost: 1, type: "skill", rarity: "rare", target: "self",
+    fx: { draw: 3, exhaust: true }, up: { draw: 3, energy: 1, exhaust: true }, art: "chart",
+    text: "Draw {draw} cards. Exhaust." },
+  wick_keeper: { name: "The Wick Keeper", cost: 2, type: "power", rarity: "rare", target: "self",
+    fx: { power: { kind: "blockPerTurn", amt: 4 }, heal: 3 },
+    up: { power: { kind: "blockPerTurn", amt: 6 }, heal: 5 }, art: "stance",
+    text: "Heal {heal} HP. Gain {power} Block each turn." },
+  ninth_wave: { name: "The Ninth Wave", cost: 3, type: "attack", rarity: "rare", target: "all",
+    fx: { dmg: 13, all: true, brine: 3, tide: 1 },
+    up: { dmg: 17, all: true, brine: 4, tide: 1 }, art: "mael",
+    text: "Deal {dmg} damage and {brine} Brine to ALL. Raise the Tide by 1." },
 
   // ---- status (clogs the deck, dealt by fog beasts) ----
   waterlogged: { name: "Waterlogged", cost: -1, type: "status", rarity: "starter", target: "self",

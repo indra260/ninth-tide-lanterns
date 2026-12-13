@@ -61,6 +61,26 @@ export const EVENTS = [
       { label: "Wash the fog off your deck", hint: "Remove a random card, heal 6", fx: { removeRandom: 1, heal: 6 } },
     ],
   },
+  {
+    id: "tide_clock",
+    title: "The Tide Clock",
+    body: "A brass clock stands on the reef, its hands chasing a tide that has not happened yet. It ticks only when you hold your breath.",
+    choices: [
+      { label: "Wind it backward", hint: "Upgrade a random card, lose 4 HP", fx: { upgradeRandom: 1, hp: -4 } },
+      { label: "Wind it forward", hint: "Gain 60 gold and a random card", fx: { gold: 60, card: 1 } },
+      { label: "Let it run down", hint: "Heal 10 HP, gain 2 Max HP", fx: { heal: 10, maxHp: 2 } },
+    ],
+  },
+  {
+    id: "unlit_ferry",
+    title: "The Unlit Ferry",
+    body: "A ferry with no lantern waits at the jetty. The ferryman holds out a hand with too many fingers and says the fare is whatever you can spare.",
+    choices: [
+      { label: "Pay 40 gold", hint: "Gain a relic", fx: { gold: -40, relic: 1 }, needGold: 40 },
+      { label: "Give a card as fare", hint: "Remove a random card, gain 35 gold", fx: { removeRandom: 1, gold: 35 } },
+      { label: "Walk the causeway instead", hint: "Lose 5 HP, gain a random card", fx: { hp: -5, card: 1 } },
+    ],
+  },
 ];
 
 export function rollEvent(rng, seenIds) {

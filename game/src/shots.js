@@ -1,6 +1,6 @@
 // Screenshot scenes, built by playing the real rules forward into a
 // photogenic state — never composited, never faked numbers.
-import { newRun, gainRelic, combatReward } from "./run.js";
+import { newRun, gainRelic, combatReward, rollShop } from "./run.js";
 import { startCombat } from "./combat.js";
 import { makeCard } from "./cards.js";
 import { spawnEnemy, rollIntent } from "./enemies.js";
@@ -44,6 +44,27 @@ export function setupShot(G, name, seed) {
     G.screen = "reward";
     return;
   }
+  if (name === "shop") {
+    const run = newRun(seed);
+    gainRelic(run, "moonlit_ledger");
+    gainRelic(run, "breakwater_charm");
+    run.gold = 212;
+    run.hp = 55;
+    run.deck.push(makeCard("spring_tide"), makeCard("counterweight"), makeCard("sweep"));
+    const shop = rollShop(run);
+    shop.cards = [
+      { card: makeCard("ninth_wave"), price: 148, sold: false },
+      { card: makeCard("fog_lanterns", true), price: 82, sold: false },
+      { card: makeCard("dead_reckoning"), price: 139, sold: false },
+      { card: makeCard("bell_rope"), price: 52, sold: false },
+    ];
+    shop.relic = { id: "second_wick", price: 155, sold: false };
+    G.run = run;
+    G.shop = shop;
+    G.shopMode = "browse";
+    G.screen = "shop";
+    return;
+  }
   // Default "cover": mid-combat, everything on the table.
   const run = newRun(seed);
   gainRelic(run, "storm_lantern");
@@ -67,7 +88,7 @@ export function setupShot(G, name, seed) {
   combat.enemies[1].intent = { kind: "attack", dmg: 9 };
   combat.hand = [
     makeCard("harpoon"), makeCard("sweep"), makeCard("storm_glass"),
-    makeCard("gaff"), makeCard("bright_burning"), makeCard("brine_dart"),
+    makeCard("spring_tide"), makeCard("bright_burning"), makeCard("brine_dart"),
   ];
   combat.energy = 3;
   combat.block = 8;

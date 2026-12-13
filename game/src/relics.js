@@ -25,6 +25,12 @@ export const RELICS = {
     hook: { attackBonus: 1 } },
   post_satchel: { name: "Post Satchel", glyph: "✉", text: "Card rewards offer 4 choices instead of 3.",
     hook: { extraReward: 1 } },
+  moonlit_ledger: { name: "Moonlit Ledger", glyph: "☾", text: "Gain 15% more gold from battles.",
+    hook: { goldBonus: 0.15 } },
+  second_wick: { name: "Second Wick", glyph: "♨", text: "Heal 4 HP after every victory.",
+    hook: { healAfterCombat: 4 } },
+  breakwater_charm: { name: "Breakwater Charm", glyph: "≋", text: "Keep up to 8 Block between turns.",
+    hook: { keepBlock: 8 } },
 };
 
 export function rollRelic(rng, owned) {
